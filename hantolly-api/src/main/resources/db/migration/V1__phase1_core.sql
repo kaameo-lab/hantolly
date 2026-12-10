@@ -66,21 +66,32 @@ CREATE TRIGGER trg_journal_entry_immutable
   BEFORE UPDATE OR DELETE ON journal_entry
   FOR EACH ROW EXECUTE FUNCTION fn_forbid_journal_mutation();
 
-CREATE OR REPLACE FUNCTION fn_check_journal_zero_sum() RETURNS TRIGGER AS $$
+CREATE OR REPLACE FUNCTION fn_assert_journal_zero_sum(p_txn_id BIGINT) RETURNS VOID AS $$
 DECLARE
-  v_txn_id BIGINT;
-  v_sum    BIGINT;
-  v_cnt    INT;
+  v_sum BIGINT;
+  v_cnt INT;
 BEGIN
-  v_txn_id := CASE WHEN TG_TABLE_NAME = 'journal_txn' THEN NEW.id ELSE NEW.txn_id END;
   SELECT COALESCE(SUM(amount), 0), COUNT(*)
     INTO v_sum, v_cnt
     FROM journal_entry
-   WHERE txn_id = v_txn_id;
+   WHERE txn_id = p_txn_id;
 
   IF v_cnt < 2 OR v_sum <> 0 THEN
-    RAISE EXCEPTION 'journal_txn % violates double-entry invariant (count=%, sum=%)', v_txn_id, v_cnt, v_sum;
+    RAISE EXCEPTION 'journal_txn % violates double-entry invariant (count=%, sum=%)', p_txn_id, v_cnt, v_sum;
   END IF;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE OR REPLACE FUNCTION fn_check_journal_txn_zero_sum() RETURNS TRIGGER AS $$
+BEGIN
+  PERFORM fn_assert_journal_zero_sum(NEW.id);
+  RETURN NULL;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE OR REPLACE FUNCTION fn_check_journal_entry_zero_sum() RETURNS TRIGGER AS $$
+BEGIN
+  PERFORM fn_assert_journal_zero_sum(NEW.txn_id);
   RETURN NULL;
 END;
 $$ LANGUAGE plpgsql;
@@ -88,12 +99,12 @@ $$ LANGUAGE plpgsql;
 CREATE CONSTRAINT TRIGGER trg_journal_txn_zero_sum
   AFTER INSERT ON journal_txn
   DEFERRABLE INITIALLY DEFERRED
-  FOR EACH ROW EXECUTE FUNCTION fn_check_journal_zero_sum();
+  FOR EACH ROW EXECUTE FUNCTION fn_check_journal_txn_zero_sum();
 
 CREATE CONSTRAINT TRIGGER trg_journal_entry_zero_sum
   AFTER INSERT ON journal_entry
   DEFERRABLE INITIALLY DEFERRED
-  FOR EACH ROW EXECUTE FUNCTION fn_check_journal_zero_sum();
+  FOR EACH ROW EXECUTE FUNCTION fn_check_journal_entry_zero_sum();
 
 -- 4. Lot sub-ledger (unit-agnostic)
 CREATE TABLE ledger_lot (
