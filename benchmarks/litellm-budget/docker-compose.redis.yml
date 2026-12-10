@@ -1,0 +1,25 @@
+# Redis를 붙인 변형. LiteLLM은 REDIS_* 환경변수가 있으면 예산 카운터를 Redis에 두고 노드끼리 공유한다.
+# docker compose -f docker-compose.yml -f docker-compose.redis.yml --profile multi up -d
+services:
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      retries: 30
+
+  litellm:
+    environment:
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  litellm2:
+    environment:
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+    depends_on:
+      redis:
+        condition: service_healthy

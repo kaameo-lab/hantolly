@@ -1,0 +1,10 @@
+spring:
+  application:
+    name: hantolly-api
+  datasource:
+    url: ${HANTOLLY_DB_URL:jdbc:postgresql://localhost:5432/hantolly}
+    username: ${HANTOLLY_DB_USER:hantolly}
+    password: ${HANTOLLY_DB_PASSWORD:hantolly_dev_password}
+  flyway:
+    enabled: true
+    locations: classpath:db/migration

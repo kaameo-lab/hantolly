@@ -1,0 +1,14 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: hantolly
+      POSTGRES_USER: hantolly
+      POSTGRES_PASSWORD: hantolly_dev_password
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hantolly -d hantolly"]
+      interval: 5s
+      timeout: 5s
+      retries: 10

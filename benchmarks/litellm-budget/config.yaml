@@ -1,0 +1,13 @@
+# Ollama 모델에 가짜 단가를 붙여서 지출이 쌓이게 한다.
+# 단가는 run.py의 PRICE_IN / PRICE_OUT과 같아야 한다.
+model_list:
+  - model_name: local
+    litellm_params:
+      model: ollama_chat/qwen3.5:4b
+      api_base: http://host.docker.internal:11434
+      input_cost_per_token: 0.00001   # $10 / 1M
+      output_cost_per_token: 0.0001   # $100 / 1M
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
+  database_url: os.environ/DATABASE_URL
