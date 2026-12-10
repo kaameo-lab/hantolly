@@ -28,18 +28,25 @@ subprojects {
     apply(plugin = "org.jetbrains.kotlin.jvm")
     apply(plugin = "io.spring.dependency-management")
 
+    val isSdkModule = name in apacheModules
+
     extensions.configure<JavaPluginExtension> {
         toolchain {
-            languageVersion.set(JavaLanguageVersion.of(21))
+            languageVersion.set(JavaLanguageVersion.of(25))
         }
+    }
+
+    tasks.withType<JavaCompile> {
+        options.release.set(if (isSdkModule) 17 else 25)
     }
 
     extensions.configure<KotlinJvmProjectExtension> {
         compilerOptions {
-            jvmTarget.set(JvmTarget.JVM_21)
+            jvmTarget.set(if (isSdkModule) JvmTarget.JVM_17 else JvmTarget.JVM_25)
             freeCompilerArgs.addAll(
                 "-Xjsr305=strict",
                 "-Xannotation-default-target=param-property",
+                if (isSdkModule) "-Xjdk-release=17" else "-Xjdk-release=25",
             )
         }
     }
