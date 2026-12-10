@@ -6,14 +6,20 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.gradle.dsl.KotlinJvmProjectExtension
 
 plugins {
-    kotlin("jvm") version "2.3.21" apply false
-    kotlin("plugin.spring") version "2.3.21" apply false
-    id("org.springframework.boot") version "4.1.3" apply false
-    id("io.spring.dependency-management") version "1.1.7" apply false
+    alias(libs.plugins.kotlin.jvm) apply false
+    alias(libs.plugins.kotlin.spring) apply false
+    alias(libs.plugins.spring.boot) apply false
+    alias(libs.plugins.spring.dependency.management) apply false
 }
 
 val apacheModules = setOf("hantolly-api-model", "hantolly-sdk")
 val agplModules = setOf("hantolly-ledger", "hantolly-metering", "hantolly-api", "hantolly-proof")
+
+val serverJavaVersion = libs.versions.java.server.get().toInt()
+val sdkJavaVersion = libs.versions.java.sdk.get().toInt()
+val kotlinJvmPluginId = libs.plugins.kotlin.jvm.get().pluginId
+val depMgmtPluginId = libs.plugins.spring.dependency.management.get().pluginId
+val junitLauncher = libs.junit.platform.launcher
 
 allprojects {
     group = "com.hantolly"
@@ -25,35 +31,36 @@ allprojects {
 }
 
 subprojects {
-    apply(plugin = "org.jetbrains.kotlin.jvm")
-    apply(plugin = "io.spring.dependency-management")
+    apply(plugin = kotlinJvmPluginId)
+    apply(plugin = depMgmtPluginId)
 
     val isSdkModule = name in apacheModules
+    val targetVersion = if (isSdkModule) sdkJavaVersion else serverJavaVersion
 
     extensions.configure<JavaPluginExtension> {
         toolchain {
-            languageVersion.set(JavaLanguageVersion.of(25))
+            languageVersion.set(JavaLanguageVersion.of(serverJavaVersion))
         }
     }
 
     tasks.withType<JavaCompile> {
-        options.release.set(if (isSdkModule) 17 else 25)
+        options.release.set(targetVersion)
     }
 
     extensions.configure<KotlinJvmProjectExtension> {
         compilerOptions {
-            jvmTarget.set(if (isSdkModule) JvmTarget.JVM_17 else JvmTarget.JVM_25)
+            jvmTarget.set(JvmTarget.fromTarget(targetVersion.toString()))
             freeCompilerArgs.addAll(
                 "-Xjsr305=strict",
                 "-Xannotation-default-target=param-property",
-                if (isSdkModule) "-Xjdk-release=17" else "-Xjdk-release=25",
+                "-Xjdk-release=$targetVersion",
             )
         }
     }
 
     dependencies {
         add("testImplementation", kotlin("test-junit5"))
-        add("testRuntimeOnly", "org.junit.platform:junit-platform-launcher")
+        add("testRuntimeOnly", junitLauncher)
     }
 
     tasks.withType<Test> {
@@ -109,7 +116,11 @@ val verifySpdxHeaders = tasks.register("verifySpdxHeaders") {
             }
         }
 
-        listOf(file("settings.gradle.kts"), file("build.gradle.kts")).forEach {
+        listOf(
+            file("settings.gradle.kts"),
+            file("build.gradle.kts"),
+            file("gradle/libs.versions.toml"),
+        ).forEach {
             if (it.exists()) checkFile(it, "AGPL-3.0-only")
         }
 

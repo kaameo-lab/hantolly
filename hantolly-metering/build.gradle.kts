@@ -15,6 +15,6 @@ dependencyManagement {
 
 dependencies {
     api(project(":hantolly-ledger"))
-    implementation("org.springframework:spring-jdbc")
-    implementation("org.springframework:spring-tx")
+    implementation(libs.spring.jdbc)
+    implementation(libs.spring.tx)
 }
