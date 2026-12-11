@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Hantolly contributors
+// SPDX-FileCopyrightText: 2026 Jinsu Hong
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import org.gradle.api.artifacts.ProjectDependency
@@ -114,6 +114,9 @@ val verifySpdxHeaders = tasks.register("verifySpdxHeaders") {
             if (head.none { it.contains(expectedLine) }) {
                 violations += "Missing '$expectedLine' in ${file.relativeTo(rootDir)}"
             }
+            if (head.none { it.contains("SPDX-FileCopyrightText:") }) {
+                violations += "Missing 'SPDX-FileCopyrightText:' in ${file.relativeTo(rootDir)}"
+            }
         }
 
         listOf(
@@ -127,7 +130,7 @@ val verifySpdxHeaders = tasks.register("verifySpdxHeaders") {
         subprojects.forEach { proj ->
             val expected = if (proj.name in apacheModules) "Apache-2.0" else "AGPL-3.0-only"
             proj.projectDir.walkTopDown()
-                .onEnter { dir -> dir.name !in setOf("build", ".gradle") }
+                .onEnter { dir -> dir.name !in setOf("build", ".gradle", "bin", "out") }
                 .filter { it.isFile && it.extension in sourceExts }
                 .forEach { checkFile(it, expected) }
         }
