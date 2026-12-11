@@ -1,6 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Jinsu Hong
-// SPDX-License-Identifier: Apache-2.0
-
 package com.hantolly.model
 
 import kotlin.test.Test
