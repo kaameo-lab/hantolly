@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Hantolly contributors
+// SPDX-FileCopyrightText: 2026 Jinsu Hong
 // SPDX-License-Identifier: AGPL-3.0-only
 
 package com.hantolly.ledger
@@ -22,8 +22,8 @@ data class GrantCommand(
 }
 
 data class GrantResult(
-    val txnId: Long,
-    val lotId: Long,
+    val txnId: UUID,
+    val lotId: UUID,
     val settledArrears: LedgerAmount,
     val walletBalance: LedgerAmount,
     val arrearsBalance: LedgerAmount,
@@ -62,7 +62,7 @@ data class CommitCommand(
 )
 
 data class CommitResult(
-    val txnId: Long?,
+    val txnId: UUID?,
     val committedAmount: LedgerAmount,
     val releasedAmount: LedgerAmount,
     val recognizedMinor: Long,
@@ -76,7 +76,7 @@ data class ReleaseCommand(
 )
 
 data class ReleaseResult(
-    val txnId: Long?,
+    val txnId: UUID?,
     val returnedToWallet: LedgerAmount,
     val expiredAmount: LedgerAmount,
     val walletBalance: LedgerAmount,

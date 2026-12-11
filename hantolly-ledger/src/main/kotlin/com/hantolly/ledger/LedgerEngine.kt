@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Hantolly contributors
+// SPDX-FileCopyrightText: 2026 Jinsu Hong
 // SPDX-License-Identifier: AGPL-3.0-only
 
 package com.hantolly.ledger
@@ -52,16 +52,17 @@ class LedgerEngine(
         var walletBalance = accounts.walletBalance + cmd.amount.micros
         updateAccountBalance(accounts.walletId, walletBalance)
 
-        val lotId = jdbc.sql(
+        val lotId = UuidV7.generate()
+        jdbc.sql(
             """
             INSERT INTO ledger_lot (
-              tenant_id, customer_id, granted, available, paid_minor, expires_at, source_type, source_ref
+              id, tenant_id, customer_id, granted, available, paid_minor, expires_at, source_type, source_ref
             ) VALUES (
-              :tenantId, :customerId, :granted, :available, :paidMinor, :expiresAt, :sourceType, :sourceRef
+              :id, :tenantId, :customerId, :granted, :available, :paidMinor, :expiresAt, :sourceType, :sourceRef
             )
-            RETURNING id
             """.trimIndent(),
         )
+            .param("id", lotId)
             .param("tenantId", cmd.tenantId)
             .param("customerId", cmd.customerId)
             .param("granted", cmd.amount.micros)
@@ -70,8 +71,7 @@ class LedgerEngine(
             .param("expiresAt", cmd.expiresAt?.let { OffsetDateTime.ofInstant(it, ZoneOffset.UTC) })
             .param("sourceType", cmd.sourceType.name)
             .param("sourceRef", cmd.sourceRef)
-            .query(Long::class.java)
-            .single()
+            .update()
 
         var arrearsBalance = accounts.arrearsBalance
         var totalSettled = 0L
@@ -94,7 +94,7 @@ class LedgerEngine(
                 .param("customerId", cmd.customerId)
                 .query { rs, _ ->
                     ArrearsRow(
-                        txnId = rs.getLong("txn_id"),
+                        txnId = rs.getObject("txn_id", UUID::class.java),
                         feature = rs.getString("feature"),
                         amount = rs.getLong("amount"),
                         settled = rs.getLong("settled"),
@@ -178,7 +178,7 @@ class LedgerEngine(
             .param("tenantId", cmd.tenantId)
             .param(
                 "payload",
-                """{"txn_id":$grantTxnId,"lot_id":$lotId,"customer_id":"${escapeJson(cmd.customerId)}","amount":${cmd.amount.micros}}""",
+                """{"txn_id":"$grantTxnId","lot_id":"$lotId","customer_id":"${escapeJson(cmd.customerId)}","amount":${cmd.amount.micros}}""",
             )
             .update()
 
@@ -203,7 +203,7 @@ class LedgerEngine(
         val currentWallet = accounts.walletBalance - expiredSum
         val required = cmd.unitPrice * cmd.quantity
 
-        val reservationId = UUID.randomUUID()
+        val reservationId = UuidV7.generate()
         val expiresAt = jdbc.sql("SELECT now() + (:ttl || ' seconds')::interval AS exp")
             .param("ttl", cmd.ttlSeconds)
             .query(Timestamp::class.java)
@@ -271,7 +271,7 @@ class LedgerEngine(
             )
                 .param("tenantId", cmd.tenantId)
                 .param("customerId", cmd.customerId)
-                .query { rs, _ -> rs.getLong("id") to rs.getLong("available") }
+                .query { rs, _ -> rs.getObject("id", UUID::class.java) to rs.getLong("available") }
                 .list()
 
             var remaining = required.micros
@@ -392,7 +392,7 @@ class LedgerEngine(
             .param("resId", cmd.reservationId)
             .query { rs, _ ->
                 LotHoldRow(
-                    lotId = rs.getLong("lot_id"),
+                    lotId = rs.getObject("lot_id", UUID::class.java),
                     holdOrder = rs.getInt("hold_order"),
                     amount = rs.getLong("amount"),
                 )
@@ -402,7 +402,7 @@ class LedgerEngine(
         val lockedLots = lockLotsById(holds.map { it.lotId })
 
         // Release excess in reverse hold_order (latest-expiring lot first)
-        val releasedByLot = mutableMapOf<Long, Long>()
+        val releasedByLot = mutableMapOf<UUID, Long>()
         var remainingRelease = releaseAmt
         var totalReturnedToWallet = 0L
         var totalExpiredOnRelease = 0L
@@ -430,7 +430,7 @@ class LedgerEngine(
         }
 
         // Consume remaining held amount in FIFO hold_order
-        val consumptions = mutableListOf<Triple<Long, Long, Long>>() // lotId, used, deltaRev
+        val consumptions = mutableListOf<Triple<UUID, Long, Long>>() // lotId, used, deltaRev
         var totalRecognized = 0L
 
         for (hold in holds) {
@@ -475,7 +475,7 @@ class LedgerEngine(
             updateAccountBalance(accounts.walletId, newWalletBalance)
         }
 
-        var commitTxnId: Long? = null
+        var commitTxnId: UUID? = null
         if (res.amount > 0L) {
             val txnId = insertJournalTxn(
                 tenantId = cmd.tenantId,
@@ -590,7 +590,7 @@ class LedgerEngine(
             .param("resId", cmd.reservationId)
             .query { rs, _ ->
                 LotHoldRow(
-                    lotId = rs.getLong("lot_id"),
+                    lotId = rs.getObject("lot_id", UUID::class.java),
                     holdOrder = rs.getInt("hold_order"),
                     amount = rs.getLong("amount"),
                 )
@@ -629,7 +629,7 @@ class LedgerEngine(
             updateAccountBalance(accounts.walletId, newWalletBalance)
         }
 
-        var releaseTxnId: Long? = null
+        var releaseTxnId: UUID? = null
         if (res.amount > 0L) {
             val txnId = insertJournalTxn(
                 tenantId = cmd.tenantId,
@@ -696,7 +696,7 @@ class LedgerEngine(
             .param("customerId", customerId)
             .query { rs, _ ->
                 LedgerLot(
-                    id = rs.getLong("id"),
+                    id = rs.getObject("id", UUID::class.java),
                     tenantId = rs.getLong("tenant_id"),
                     customerId = rs.getString("customer_id"),
                     granted = LedgerAmount(rs.getLong("granted")),
@@ -739,7 +739,7 @@ class LedgerEngine(
         )
             .param("tenantId", tenantId)
             .param("customerId", customerId)
-            .query { rs, _ -> rs.getLong("id") to rs.getLong("available") }
+            .query { rs, _ -> rs.getObject("id", UUID::class.java) to rs.getLong("available") }
             .list()
 
         if (overdue.isEmpty()) return 0L
@@ -846,9 +846,9 @@ class LedgerEngine(
         }
     }
 
-    private fun lockLotsById(lotIds: List<Long>): Map<Long, LockedLotRow> {
+    private fun lockLotsById(lotIds: List<UUID>): Map<UUID, LockedLotRow> {
         if (lotIds.isEmpty()) return emptyMap()
-        val sortedIds = lotIds.distinct().sorted()
+        val distinctIds = lotIds.distinct()
         return jdbc.sql(
             """
             SELECT id, granted, consumed, paid_minor, recognized_minor,
@@ -859,10 +859,10 @@ class LedgerEngine(
              FOR UPDATE
             """.trimIndent(),
         )
-            .param("ids", sortedIds)
+            .param("ids", distinctIds)
             .query { rs, _ ->
                 LockedLotRow(
-                    id = rs.getLong("id"),
+                    id = rs.getObject("id", UUID::class.java),
                     granted = rs.getLong("granted"),
                     consumed = rs.getLong("consumed"),
                     paidMinor = rs.getLong("paid_minor"),
@@ -887,22 +887,25 @@ class LedgerEngine(
         refId: String? = null,
         actor: String? = null,
         reason: String? = null,
-    ): Long = jdbc.sql(
-        """
-        INSERT INTO journal_txn (tenant_id, type, ref_id, actor, reason)
-        VALUES (:tenantId, :type, :refId, :actor, :reason)
-        RETURNING id
-        """.trimIndent(),
-    )
-        .param("tenantId", tenantId)
-        .param("type", type.name)
-        .param("refId", refId)
-        .param("actor", actor)
-        .param("reason", reason)
-        .query(Long::class.java)
-        .single()
+    ): UUID {
+        val txnId = UuidV7.generate()
+        jdbc.sql(
+            """
+            INSERT INTO journal_txn (id, tenant_id, type, ref_id, actor, reason)
+            VALUES (:id, :tenantId, :type, :refId, :actor, :reason)
+            """.trimIndent(),
+        )
+            .param("id", txnId)
+            .param("tenantId", tenantId)
+            .param("type", type.name)
+            .param("refId", refId)
+            .param("actor", actor)
+            .param("reason", reason)
+            .update()
+        return txnId
+    }
 
-    private fun insertJournalEntry(txnId: Long, accountId: Long, amount: Long) {
+    private fun insertJournalEntry(txnId: UUID, accountId: Long, amount: Long) {
         jdbc.sql(
             """
             INSERT INTO journal_entry (txn_id, account_id, amount)
@@ -928,7 +931,7 @@ class LedgerEngine(
     )
 
     private data class ArrearsRow(
-        val txnId: Long,
+        val txnId: UUID,
         val feature: String,
         val amount: Long,
         val settled: Long,
@@ -945,13 +948,13 @@ class LedgerEngine(
     )
 
     private data class LotHoldRow(
-        val lotId: Long,
+        val lotId: UUID,
         val holdOrder: Int,
         val amount: Long,
     )
 
     private data class LockedLotRow(
-        val id: Long,
+        val id: UUID,
         val granted: Long,
         val consumed: Long,
         val paidMinor: Long,

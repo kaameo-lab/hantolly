@@ -1,9 +1,10 @@
-// SPDX-FileCopyrightText: 2026 Hantolly contributors
+// SPDX-FileCopyrightText: 2026 Jinsu Hong
 // SPDX-License-Identifier: AGPL-3.0-only
 
 package com.hantolly.ledger
 
 import java.time.Instant
+import java.util.UUID
 
 enum class AccountKind {
     ISSUED,
@@ -47,7 +48,7 @@ enum class RefundSource {
 }
 
 data class LedgerLot(
-    val id: Long,
+    val id: UUID,
     val tenantId: Long,
     val customerId: String,
     val granted: LedgerAmount,
