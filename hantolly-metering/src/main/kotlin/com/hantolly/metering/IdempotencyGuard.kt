@@ -1,6 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Jinsu Hong
-// SPDX-License-Identifier: AGPL-3.0-only
-
 package com.hantolly.metering
 
 import com.hantolly.ledger.IdempotencyConflictException
@@ -8,6 +5,7 @@ import org.springframework.jdbc.core.simple.JdbcClient
 import org.springframework.transaction.PlatformTransactionManager
 import org.springframework.transaction.TransactionDefinition
 import org.springframework.transaction.support.TransactionTemplate
+import java.util.UUID
 
 data class IdempotentResponse(
     val httpStatus: Int,
@@ -38,7 +36,7 @@ class IdempotencyGuard(
     }
 
     fun execute(
-        tenantId: Long,
+        tenantId: UUID,
         key: String,
         endpoint: String,
         requestHash: ByteArray,

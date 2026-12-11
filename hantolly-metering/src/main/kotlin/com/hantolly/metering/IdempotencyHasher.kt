@@ -1,6 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Jinsu Hong
-// SPDX-License-Identifier: AGPL-3.0-only
-
 package com.hantolly.metering
 
 import java.security.MessageDigest

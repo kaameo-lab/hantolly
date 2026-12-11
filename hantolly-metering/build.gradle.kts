@@ -1,6 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Jinsu Hong
-// SPDX-License-Identifier: AGPL-3.0-only
-
 import org.springframework.boot.gradle.plugin.SpringBootPlugin
 
 plugins {

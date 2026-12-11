@@ -1,6 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Jinsu Hong
-// SPDX-License-Identifier: AGPL-3.0-only
-
 package com.hantolly.metering
 
 import com.hantolly.ledger.LedgerAmount
@@ -9,6 +6,7 @@ import org.springframework.jdbc.core.simple.JdbcClient
 import java.time.Instant
 import java.time.OffsetDateTime
 import java.time.ZoneOffset
+import java.util.UUID
 
 data class EffectivePrice(
     val feature: String,
@@ -18,7 +16,7 @@ data class EffectivePrice(
 
 class PriceBookRepository(private val jdbc: JdbcClient) {
     fun upsert(
-        tenantId: Long,
+        tenantId: UUID,
         feature: String,
         unitPrice: LedgerAmount,
         effectiveFrom: Instant,
@@ -42,7 +40,7 @@ class PriceBookRepository(private val jdbc: JdbcClient) {
     }
 
     fun findEffective(
-        tenantId: Long,
+        tenantId: UUID,
         feature: String,
         at: Instant? = null,
     ): EffectivePrice {
