@@ -19,10 +19,6 @@ English | [한국어](README.ko.md)
 | `hantolly-api-model` | Apache-2.0 | Shared REST DTOs, strict decimal amount parser, error codes |
 | `hantolly-sdk` | Apache-2.0 | Kotlin client with per-feature `ALLOW`/`BLOCK` failover and offline debit queue |
 
-## Benchmarks
-
-- [`benchmarks/litellm-budget/`](benchmarks/litellm-budget/README.md) — Measured LiteLLM key budget overshoot under concurrency (1 node, 2 nodes without/with Redis).
-
 ## Verification
 
 ```bash

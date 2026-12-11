@@ -19,10 +19,6 @@
 | `hantolly-api-model` | Apache-2.0 | 공용 REST DTO, 엄격한 소수점 금액 파서, 표준 에러 코드 |
 | `hantolly-sdk` | Apache-2.0 | 기능별 `ALLOW`/`BLOCK` 장애 대응 및 오프라인 차감 큐를 포함한 Kotlin 클라이언트 |
 
-## 벤치마크
-
-- [`benchmarks/litellm-budget/`](benchmarks/litellm-budget/README.md) — LiteLLM 동시 요청·다중 노드 환경의 예산 초과 측정 기록
-
 ## 빌드 및 검증
 
 ```bash

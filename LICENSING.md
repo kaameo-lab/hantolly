@@ -11,7 +11,6 @@ This covers:
 - `hantolly-metering/`
 - `hantolly-api/`
 - `hantolly-proof/`
-- `benchmarks/`
 
 ## Apache-2.0 Modules
 
