@@ -1,9 +1,14 @@
--- SPDX-FileCopyrightText: 2026 Hantolly contributors
+-- SPDX-FileCopyrightText: 2026 Jinsu Hong
 -- SPDX-License-Identifier: AGPL-3.0-only
+
+-- PK strategy:
+--   - Externally exposed resources (journal_txn, ledger_lot, reservation): monotonic UUIDv7
+--   - Internal high-frequency tables (tenant_api_key, account, journal_entry, lot_consumption, outbox):
+--     8-byte BIGINT GENERATED ALWAYS AS IDENTITY for compact B-tree indexes and FK joins
 
 -- 1. Tenant API keys
 CREATE TABLE tenant_api_key (
-  id          BIGSERIAL PRIMARY KEY,
+  id          BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   tenant_id   BIGINT NOT NULL,
   key_prefix  TEXT   NOT NULL,
   key_hash    BYTEA  NOT NULL UNIQUE,
@@ -15,7 +20,7 @@ CREATE INDEX idx_tenant_api_key_tenant ON tenant_api_key (tenant_id) WHERE revok
 
 -- 2. Ledger accounts (only customer accounts maintain a balance snapshot)
 CREATE TABLE account (
-  id         BIGSERIAL PRIMARY KEY,
+  id         BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   tenant_id  BIGINT NOT NULL,
   kind       TEXT   NOT NULL CHECK (kind IN ('ISSUED', 'WALLET', 'HOLD', 'ARREARS', 'CONSUMED', 'EXPIRED')),
   owner_ref  TEXT,
@@ -30,7 +35,7 @@ CREATE TABLE account (
 
 -- 3. Immutable double-entry journal (retain 5+ years, UPDATE/DELETE forbidden)
 CREATE TABLE journal_txn (
-  id         BIGSERIAL PRIMARY KEY,
+  id         UUID   PRIMARY KEY,
   tenant_id  BIGINT NOT NULL,
   type       TEXT   NOT NULL CHECK (type IN (
                 'GRANT', 'RESERVE', 'COMMIT', 'RELEASE',
@@ -44,8 +49,8 @@ CREATE TABLE journal_txn (
 CREATE INDEX idx_journal_txn_tenant_created ON journal_txn (tenant_id, created_at DESC);
 
 CREATE TABLE journal_entry (
-  id         BIGSERIAL PRIMARY KEY,
-  txn_id     BIGINT NOT NULL REFERENCES journal_txn (id),
+  id         BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  txn_id     UUID   NOT NULL REFERENCES journal_txn (id),
   account_id BIGINT NOT NULL REFERENCES account (id),
   amount     BIGINT NOT NULL CHECK (amount <> 0)
 );
@@ -66,7 +71,7 @@ CREATE TRIGGER trg_journal_entry_immutable
   BEFORE UPDATE OR DELETE ON journal_entry
   FOR EACH ROW EXECUTE FUNCTION fn_forbid_journal_mutation();
 
-CREATE OR REPLACE FUNCTION fn_assert_journal_zero_sum(p_txn_id BIGINT) RETURNS VOID AS $$
+CREATE OR REPLACE FUNCTION fn_assert_journal_zero_sum(p_txn_id UUID) RETURNS VOID AS $$
 DECLARE
   v_sum BIGINT;
   v_cnt INT;
@@ -106,9 +111,9 @@ CREATE CONSTRAINT TRIGGER trg_journal_entry_zero_sum
   DEFERRABLE INITIALLY DEFERRED
   FOR EACH ROW EXECUTE FUNCTION fn_check_journal_entry_zero_sum();
 
--- 4. Lot sub-ledger (unit-agnostic)
+-- 4. Lot sub-ledger (unit-agnostic, UUIDv7 for external API safety + FIFO order)
 CREATE TABLE ledger_lot (
-  id               BIGSERIAL PRIMARY KEY,
+  id               UUID   PRIMARY KEY,
   tenant_id        BIGINT NOT NULL,
   customer_id      TEXT   NOT NULL,
   granted          BIGINT NOT NULL CHECK (granted > 0),
@@ -159,7 +164,7 @@ CREATE INDEX idx_reservation_expiring
 
 CREATE TABLE lot_hold (
   reservation_id UUID   NOT NULL REFERENCES reservation (id),
-  lot_id         BIGINT NOT NULL REFERENCES ledger_lot (id),
+  lot_id         UUID   NOT NULL REFERENCES ledger_lot (id),
   hold_order     INT    NOT NULL,
   amount         BIGINT NOT NULL CHECK (amount > 0),
   PRIMARY KEY (reservation_id, lot_id)
@@ -167,9 +172,9 @@ CREATE TABLE lot_hold (
 
 -- 6. Lot consumption & arrears items
 CREATE TABLE lot_consumption (
-  id            BIGSERIAL PRIMARY KEY,
-  txn_id        BIGINT NOT NULL REFERENCES journal_txn (id),
-  lot_id        BIGINT NOT NULL REFERENCES ledger_lot (id),
+  id            BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  txn_id        UUID   NOT NULL REFERENCES journal_txn (id),
+  lot_id        UUID   NOT NULL REFERENCES ledger_lot (id),
   feature       TEXT   NOT NULL,
   amount        BIGINT NOT NULL CHECK (amount > 0),
   revenue_minor BIGINT NOT NULL CHECK (revenue_minor >= 0),
@@ -180,7 +185,7 @@ CREATE INDEX idx_lot_consumption_txn_lot      ON lot_consumption (txn_id, lot_id
 CREATE INDEX idx_lot_consumption_feature_time ON lot_consumption (feature, occurred_at);
 
 CREATE TABLE arrears_item (
-  txn_id      BIGINT PRIMARY KEY REFERENCES journal_txn (id),
+  txn_id      UUID   PRIMARY KEY REFERENCES journal_txn (id),
   tenant_id   BIGINT NOT NULL,
   customer_id TEXT   NOT NULL,
   feature     TEXT   NOT NULL,
@@ -216,7 +221,7 @@ CREATE INDEX idx_idempotency_created ON idempotency_record (created_at);
 
 -- 9. Outbox for reliable outbound notifications
 CREATE TABLE outbox (
-  id              BIGSERIAL PRIMARY KEY,
+  id              BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   tenant_id       BIGINT NOT NULL,
   topic           TEXT   NOT NULL,
   payload         JSONB  NOT NULL,
