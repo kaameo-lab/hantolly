@@ -1,15 +1,13 @@
--- SPDX-FileCopyrightText: 2026 Jinsu Hong
--- SPDX-License-Identifier: AGPL-3.0-only
-
 -- PK strategy:
---   - Externally exposed resources (journal_txn, ledger_lot, reservation): monotonic UUIDv7
---   - Internal high-frequency tables (tenant_api_key, account, journal_entry, lot_consumption, outbox):
+--   - Externally exposed resources & tenant identifiers (tenant_id, tenant_api_key, journal_txn, ledger_lot, reservation):
+--     monotonic UUIDv7 (prevents enumerating tenant count, API keys, or transaction volume)
+--   - Internal-only high-frequency tables (account, journal_entry, lot_consumption, outbox):
 --     8-byte BIGINT GENERATED ALWAYS AS IDENTITY for compact B-tree indexes and FK joins
 
 -- 1. Tenant API keys
 CREATE TABLE tenant_api_key (
-  id          BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-  tenant_id   BIGINT NOT NULL,
+  id          UUID   PRIMARY KEY,
+  tenant_id   UUID   NOT NULL,
   key_prefix  TEXT   NOT NULL,
   key_hash    BYTEA  NOT NULL UNIQUE,
   scope       TEXT   NOT NULL CHECK (scope IN ('SERVER', 'ADMIN')),
@@ -21,7 +19,7 @@ CREATE INDEX idx_tenant_api_key_tenant ON tenant_api_key (tenant_id) WHERE revok
 -- 2. Ledger accounts (only customer accounts maintain a balance snapshot)
 CREATE TABLE account (
   id         BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-  tenant_id  BIGINT NOT NULL,
+  tenant_id  UUID   NOT NULL,
   kind       TEXT   NOT NULL CHECK (kind IN ('ISSUED', 'WALLET', 'HOLD', 'ARREARS', 'CONSUMED', 'EXPIRED')),
   owner_ref  TEXT,
   balance    BIGINT,
@@ -36,7 +34,7 @@ CREATE TABLE account (
 -- 3. Immutable double-entry journal (retain 5+ years, UPDATE/DELETE forbidden)
 CREATE TABLE journal_txn (
   id         UUID   PRIMARY KEY,
-  tenant_id  BIGINT NOT NULL,
+  tenant_id  UUID   NOT NULL,
   type       TEXT   NOT NULL CHECK (type IN (
                 'GRANT', 'RESERVE', 'COMMIT', 'RELEASE',
                 'DEBIT', 'SETTLE', 'EXPIRE', 'REFUND', 'ADJUST'
@@ -114,7 +112,7 @@ CREATE CONSTRAINT TRIGGER trg_journal_entry_zero_sum
 -- 4. Lot sub-ledger (unit-agnostic, UUIDv7 for external API safety + FIFO order)
 CREATE TABLE ledger_lot (
   id               UUID   PRIMARY KEY,
-  tenant_id        BIGINT NOT NULL,
+  tenant_id        UUID   NOT NULL,
   customer_id      TEXT   NOT NULL,
   granted          BIGINT NOT NULL CHECK (granted > 0),
   available        BIGINT NOT NULL CHECK (available >= 0),
@@ -143,7 +141,7 @@ CREATE INDEX idx_lot_expiry_scan
 -- 5. Reservations and lot holds (lot_hold retained for audit & I8 checks)
 CREATE TABLE reservation (
   id          UUID   PRIMARY KEY,
-  tenant_id   BIGINT NOT NULL,
+  tenant_id   UUID   NOT NULL,
   customer_id TEXT   NOT NULL,
   feature     TEXT   NOT NULL,
   idem_key    TEXT   NOT NULL,
@@ -186,7 +184,7 @@ CREATE INDEX idx_lot_consumption_feature_time ON lot_consumption (feature, occur
 
 CREATE TABLE arrears_item (
   txn_id      UUID   PRIMARY KEY REFERENCES journal_txn (id),
-  tenant_id   BIGINT NOT NULL,
+  tenant_id   UUID   NOT NULL,
   customer_id TEXT   NOT NULL,
   feature     TEXT   NOT NULL,
   amount      BIGINT NOT NULL CHECK (amount > 0),
@@ -199,7 +197,7 @@ CREATE INDEX idx_arrears_unsettled
 
 -- 7. Versioned fixed price book
 CREATE TABLE price_book (
-  tenant_id        BIGINT NOT NULL,
+  tenant_id        UUID   NOT NULL,
   feature          TEXT   NOT NULL,
   credits_per_unit BIGINT NOT NULL CHECK (credits_per_unit >= 0),
   effective_from   TIMESTAMPTZ NOT NULL,
@@ -208,7 +206,7 @@ CREATE TABLE price_book (
 
 -- 8. Idempotency records (30-day retention)
 CREATE TABLE idempotency_record (
-  tenant_id    BIGINT NOT NULL,
+  tenant_id    UUID   NOT NULL,
   key          TEXT   NOT NULL,
   endpoint     TEXT   NOT NULL,
   request_hash BYTEA  NOT NULL,
@@ -222,7 +220,7 @@ CREATE INDEX idx_idempotency_created ON idempotency_record (created_at);
 -- 9. Outbox for reliable outbound notifications
 CREATE TABLE outbox (
   id              BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-  tenant_id       BIGINT NOT NULL,
+  tenant_id       UUID   NOT NULL,
   topic           TEXT   NOT NULL,
   payload         JSONB  NOT NULL,
   status          TEXT   NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'SENT', 'DEAD')),
