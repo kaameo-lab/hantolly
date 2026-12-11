@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Hantolly contributors
+// SPDX-FileCopyrightText: 2026 Jinsu Hong
 // SPDX-License-Identifier: Apache-2.0
 
 package com.hantolly.model
@@ -27,8 +27,8 @@ data class GrantRequest(
 )
 
 data class GrantResponse(
-    val txnId: Long,
-    val lotId: Long,
+    val txnId: UUID,
+    val lotId: UUID,
     val settledArrears: String,
     val walletBalance: String,
     val arrearsBalance: String,
@@ -55,7 +55,7 @@ data class CommitRequest(
 )
 
 data class CommitResponse(
-    val txnId: Long,
+    val txnId: UUID?,
     val committedCredits: String,
     val releasedCredits: String,
     val recognizedKrw: Long,
@@ -81,15 +81,15 @@ data class RefundRequest(
 )
 
 data class RefundResponse(
-    val txnId: Long,
-    val lotId: Long,
+    val txnId: UUID,
+    val lotId: UUID,
     val refundedCredits: String,
     val refundedKrw: Long,
     val walletBalance: String,
 )
 
 data class BalanceLotSummary(
-    val lotId: Long,
+    val lotId: UUID,
     val available: String,
     val held: String,
     val expiresAt: OffsetDateTime?,
