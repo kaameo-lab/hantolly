@@ -1,6 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Jinsu Hong
-// SPDX-License-Identifier: AGPL-3.0-only
-
 import org.gradle.api.artifacts.ProjectDependency
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.gradle.dsl.KotlinJvmProjectExtension
@@ -100,49 +97,36 @@ val verifyLicenseBoundary = tasks.register("verifyLicenseBoundary") {
     }
 }
 
-val verifySpdxHeaders = tasks.register("verifySpdxHeaders") {
+val verifyReuseMetadata = tasks.register("verifyReuseMetadata") {
     group = "verification"
-    description = "Verifies every Kotlin and SQL source file has the expected SPDX-License-Identifier header."
+    description = "Verifies REUSE.toml, NOTICE, and license texts cover every Apache-2.0 and AGPL-3.0 module."
 
     doLast {
-        val violations = mutableListOf<String>()
-        val sourceExts = setOf("kt", "kts", "sql")
-
-        fun checkFile(file: File, expectedLicense: String) {
-            val head = file.useLines { lines -> lines.take(5).toList() }
-            val expectedLine = "SPDX-License-Identifier: $expectedLicense"
-            if (head.none { it.contains(expectedLine) }) {
-                violations += "Missing '$expectedLine' in ${file.relativeTo(rootDir)}"
-            }
-            if (head.none { it.contains("SPDX-FileCopyrightText:") }) {
-                violations += "Missing 'SPDX-FileCopyrightText:' in ${file.relativeTo(rootDir)}"
-            }
-        }
-
+        val missing = mutableListOf<String>()
         listOf(
-            file("settings.gradle.kts"),
-            file("build.gradle.kts"),
-            file("gradle/libs.versions.toml"),
-        ).forEach {
-            if (it.exists()) checkFile(it, "AGPL-3.0-only")
+            "REUSE.toml",
+            "LICENSE",
+            "NOTICE",
+            "LICENSES/AGPL-3.0-only.txt",
+            "LICENSES/Apache-2.0.txt",
+        ).forEach { rel ->
+            if (!file(rel).isFile) missing += "Missing required licensing file: $rel"
         }
 
-        subprojects.forEach { proj ->
-            val expected = if (proj.name in apacheModules) "Apache-2.0" else "AGPL-3.0-only"
-            proj.projectDir.walkTopDown()
-                .onEnter { dir -> dir.name !in setOf("build", ".gradle", "bin", "out") }
-                .filter { it.isFile && it.extension in sourceExts }
-                .forEach { checkFile(it, expected) }
+        val reuseText = if (file("REUSE.toml").isFile) file("REUSE.toml").readText() else ""
+        apacheModules.forEach { mod ->
+            if (!file("$mod/LICENSE").isFile) missing += "Missing Apache-2.0 LICENSE in $mod/"
+            if (!reuseText.contains("\"$mod/**\"")) missing += "REUSE.toml does not declare Apache-2.0 path for $mod"
         }
 
-        if (violations.isNotEmpty()) {
-            throw GradleException(violations.joinToString(separator = "\n"))
+        if (missing.isNotEmpty()) {
+            throw GradleException(missing.joinToString(separator = "\n"))
         }
     }
 }
 
 tasks.register("check") {
     group = "verification"
-    dependsOn(verifyLicenseBoundary, verifySpdxHeaders)
+    dependsOn(verifyLicenseBoundary, verifyReuseMetadata)
     dependsOn(subprojects.map { it.tasks.named("check") })
 }

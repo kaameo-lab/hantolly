@@ -20,6 +20,6 @@ The following modules are licensed under the **Apache License 2.0 (`Apache-2.0`)
 - `hantolly-api-model/`
 - `hantolly-sdk/`
 
-## Dependency Boundary Rule
+## Dependency Boundary & REUSE Metadata
 
-Apache-2.0 modules **must never** depend on AGPL-3.0 modules. This boundary and per-file `SPDX-License-Identifier` headers are enforced automatically by CI (`./gradlew verifyLicenseBoundary verifySpdxHeaders`).
+Apache-2.0 modules **must never** depend on AGPL-3.0 modules. File-to-license mappings are declared centrally in [`REUSE.toml`](REUSE.toml) (REUSE 3.3 specification), and both the dependency boundary and license files are verified automatically by CI (`./gradlew verifyLicenseBoundary verifyReuseMetadata`).

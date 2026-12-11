@@ -1,0 +1,12 @@
+version = 1
+
+[[annotations]]
+path = ["**"]
+SPDX-FileCopyrightText = "2026 Jinsu Hong"
+SPDX-License-Identifier = "AGPL-3.0-only"
+
+[[annotations]]
+path = ["hantolly-api-model/**", "hantolly-sdk/**"]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 Jinsu Hong"
+SPDX-License-Identifier = "Apache-2.0"
