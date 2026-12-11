@@ -1,6 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Jinsu Hong
-// SPDX-License-Identifier: AGPL-3.0-only
-
 package com.hantolly.ledger
 
 import java.time.Instant
@@ -49,7 +46,7 @@ enum class RefundSource {
 
 data class LedgerLot(
     val id: UUID,
-    val tenantId: Long,
+    val tenantId: UUID,
     val customerId: String,
     val granted: LedgerAmount,
     val available: LedgerAmount,

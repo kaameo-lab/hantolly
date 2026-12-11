@@ -1,13 +1,10 @@
-// SPDX-FileCopyrightText: 2026 Jinsu Hong
-// SPDX-License-Identifier: AGPL-3.0-only
-
 package com.hantolly.ledger
 
 import java.time.Instant
 import java.util.UUID
 
 data class GrantCommand(
-    val tenantId: Long,
+    val tenantId: UUID,
     val customerId: String,
     val amount: LedgerAmount,
     val paidMinor: Long,
@@ -30,7 +27,7 @@ data class GrantResult(
 )
 
 data class ReserveCommand(
-    val tenantId: Long,
+    val tenantId: UUID,
     val customerId: String,
     val feature: String,
     val idemKey: String,
@@ -55,7 +52,7 @@ data class ReserveResult(
 )
 
 data class CommitCommand(
-    val tenantId: Long,
+    val tenantId: UUID,
     val reservationId: UUID,
     val quantityActual: Long? = null,
     val requestId: String? = null,
@@ -70,7 +67,7 @@ data class CommitResult(
 )
 
 data class ReleaseCommand(
-    val tenantId: Long,
+    val tenantId: UUID,
     val reservationId: UUID,
     val markExpired: Boolean = false,
 )

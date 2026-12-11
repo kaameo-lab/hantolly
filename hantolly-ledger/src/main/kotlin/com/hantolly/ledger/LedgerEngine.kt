@@ -1,6 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Jinsu Hong
-// SPDX-License-Identifier: AGPL-3.0-only
-
 package com.hantolly.ledger
 
 import org.springframework.jdbc.core.simple.JdbcClient
@@ -667,7 +664,7 @@ class LedgerEngine(
         )
     }
 
-    fun getBalance(tenantId: Long, customerId: String): BalanceSnapshot {
+    fun getBalance(tenantId: UUID, customerId: String): BalanceSnapshot {
         val balances = jdbc.sql(
             """
             SELECT kind, balance
@@ -697,7 +694,7 @@ class LedgerEngine(
             .query { rs, _ ->
                 LedgerLot(
                     id = rs.getObject("id", UUID::class.java),
-                    tenantId = rs.getLong("tenant_id"),
+                    tenantId = rs.getObject("tenant_id", UUID::class.java),
                     customerId = rs.getString("customer_id"),
                     granted = LedgerAmount(rs.getLong("granted")),
                     available = LedgerAmount(rs.getLong("available")),
@@ -724,7 +721,7 @@ class LedgerEngine(
         )
     }
 
-    private fun expireOverdueLots(tenantId: Long, customerId: String, walletId: Long): Long {
+    private fun expireOverdueLots(tenantId: UUID, customerId: String, walletId: Long): Long {
         val overdue = jdbc.sql(
             """
             SELECT id, available
@@ -765,7 +762,7 @@ class LedgerEngine(
     }
 
     private fun ensureAndLockCustomerAccounts(
-        tenantId: Long,
+        tenantId: UUID,
         customerId: String,
         lockHold: Boolean,
         lockArrears: Boolean,
@@ -798,7 +795,7 @@ class LedgerEngine(
         return LockedCustomerAccounts(walletId, walletBal, holdId, holdBal, arrearsId, arrearsBal)
     }
 
-    private fun lockCustomerAccount(tenantId: Long, kind: AccountKind, customerId: String): Pair<Long, Long> =
+    private fun lockCustomerAccount(tenantId: UUID, kind: AccountKind, customerId: String): Pair<Long, Long> =
         jdbc.sql(
             """
             SELECT id, balance
@@ -813,7 +810,7 @@ class LedgerEngine(
             .query { rs, _ -> rs.getLong("id") to rs.getLong("balance") }
             .single()
 
-    private fun ensureSystemAccount(tenantId: Long, kind: AccountKind, ownerRef: String?): Long {
+    private fun ensureSystemAccount(tenantId: UUID, kind: AccountKind, ownerRef: String?): Long {
         jdbc.sql(
             """
             INSERT INTO account (tenant_id, kind, owner_ref, balance)
@@ -882,7 +879,7 @@ class LedgerEngine(
     }
 
     private fun insertJournalTxn(
-        tenantId: Long,
+        tenantId: UUID,
         type: TxnType,
         refId: String? = null,
         actor: String? = null,
