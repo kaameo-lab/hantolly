@@ -16,3 +16,17 @@
 - `hantolly-ledger` must remain unit-agnostic (no `credit`, `krw`, or `toss` domain terms) and free of Spring Web or JPA dependencies.
 - License metadata is declared centrally in `REUSE.toml` (no per-file SPDX header comments needed). Keep `REUSE.toml` updated when adding new Apache-2.0 modules.
 - Run `./gradlew check` to verify compilation, tests, `verifyLicenseBoundary`, and `verifyReuseMetadata` before finishing changes.
+
+## Agent skills
+
+### Issue tracker
+
+Issues and specs are tracked in GitHub Issues on `kaameo-lab/hantolly` via the `gh` CLI. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Default five canonical roles (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`). See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context layout (`docs/GLOSSARY.md` and `docs/adr/`). See `docs/agents/domain.md`.
