@@ -1,6 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Jinsu Hong
-// SPDX-License-Identifier: AGPL-3.0-only
-
 package com.hantolly.proof
 
 import com.hantolly.ledger.CommitCommand
@@ -38,7 +35,6 @@ import java.util.concurrent.Callable
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicLong
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
@@ -62,7 +58,6 @@ class LedgerProofS1S2Test {
     private lateinit var idempotency: IdempotencyGuard
     private lateinit var priceBook: PriceBookRepository
     private lateinit var invariants: InvariantChecker
-    private val tenantSeq = AtomicLong(1L)
 
     @BeforeAll
     fun setUp() {
@@ -95,7 +90,7 @@ class LedgerProofS1S2Test {
 
     @Test
     fun `S1 concurrent reservations never overspend and preserve all invariants`() {
-        val tenantId = tenantSeq.getAndIncrement()
+        val tenantId = UuidV7.generate()
         val customerId = "user_s1"
         val totalRequests = System.getProperty("hantolly.proof.s1.requests", "1000").toInt()
 
@@ -182,7 +177,7 @@ class LedgerProofS1S2Test {
 
     @Test
     fun `S2 concurrent and sequential duplicate idempotency keys execute exactly once`() {
-        val tenantId = tenantSeq.getAndIncrement()
+        val tenantId = UuidV7.generate()
         val customerId = "user_s2"
         val uniqueRequests = System.getProperty("hantolly.proof.s2.unique", "200").toInt()
 
@@ -319,7 +314,7 @@ class LedgerProofS1S2Test {
 
     @Test
     fun `partial commit releases latest-expiring lot first and lazy expiry blocks expired lots`() {
-        val tenantId = tenantSeq.getAndIncrement()
+        val tenantId = UuidV7.generate()
         val customerId = "user_fifo"
         val now = Instant.now()
 
@@ -399,7 +394,7 @@ class LedgerProofS1S2Test {
 
     @Test
     fun `database triggers enforce double-entry zero sum and journal immutability`() {
-        val tenantId = tenantSeq.getAndIncrement()
+        val tenantId = UuidV7.generate()
         val grant = ledger.grant(
             GrantCommand(
                 tenantId = tenantId,
