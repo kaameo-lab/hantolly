@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Hantolly contributors
+// SPDX-FileCopyrightText: 2026 Jinsu Hong
 // SPDX-License-Identifier: AGPL-3.0-only
 
 package com.hantolly.proof
@@ -12,6 +12,7 @@ import com.hantolly.ledger.LedgerEngine
 import com.hantolly.ledger.LotSourceType
 import com.hantolly.ledger.ReleaseCommand
 import com.hantolly.ledger.ReserveCommand
+import com.hantolly.ledger.UuidV7
 import com.hantolly.metering.IdempotencyGuard
 import com.hantolly.metering.IdempotencyHasher
 import com.hantolly.metering.IdempotentResponse
@@ -428,9 +429,10 @@ class LedgerProofS1S2Test {
 
         assertFailsWith<Exception> {
             TransactionTemplate(txManager).executeWithoutResult {
-                val badTxnId = jdbc.sql(
-                    "INSERT INTO journal_txn (tenant_id, type) VALUES (:t, 'ADJUST') RETURNING id",
-                ).param("t", tenantId).query(Long::class.java).single()
+                val badTxnId = UuidV7.generate()
+                jdbc.sql(
+                    "INSERT INTO journal_txn (id, tenant_id, type) VALUES (:id, :t, 'ADJUST')",
+                ).param("id", badTxnId).param("t", tenantId).update()
                 jdbc.sql(
                     "INSERT INTO journal_entry (txn_id, account_id, amount) VALUES (:txn, :acc, 500)",
                 ).param("txn", badTxnId).param("acc", walletId).update()
