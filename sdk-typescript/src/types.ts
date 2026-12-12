@@ -1,0 +1,178 @@
+export type PricingRuleType =
+  | "FIXED_PER_REQUEST"
+  | "QUANTITY_X_UNIT"
+  | "MODEL_TOKEN_RATES";
+
+export type CostSource = "REPORTED" | "COMPUTED" | "UNPRICED";
+
+export interface UsageNode {
+  node?: string;
+  model: string;
+  inputTokens?: number;
+  outputTokens?: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+  costUsd?: string;
+}
+
+export interface RatedNodeResponse {
+  node: string | null;
+  model: string;
+  credits: string;
+  costUsd: string;
+  costSource: CostSource;
+  modelPriceVersion: string | null;
+}
+
+export interface RateRequest {
+  feature: string;
+  quantity?: number;
+  usage?: UsageNode[];
+  occurredAt?: string;
+}
+
+export interface RateResponse {
+  feature: string;
+  rule: PricingRuleType;
+  credits: string;
+  priceVersion: string;
+  costUsd: string;
+  unpricedCalls: number;
+  nodes: RatedNodeResponse[];
+}
+
+export interface UsageReportRequest {
+  customerId: string;
+  feature: string;
+  requestId?: string;
+  memberId?: string;
+  tags?: Record<string, string>;
+  quantity?: number;
+  usage?: UsageNode[];
+  occurredAt?: string;
+}
+
+export interface UsageReportResponse {
+  usageEventId: string;
+  requestId: string | null;
+  feature: string;
+  rule: PricingRuleType;
+  credits: string;
+  priceVersion: string;
+  estRevenueMinor: number;
+  costUsd: string;
+  unpricedCalls: number;
+  nodes: RatedNodeResponse[];
+}
+
+export interface LlmUsageItem {
+  sourceEventId: string;
+  requestId?: string;
+  customerId?: string;
+  memberId?: string;
+  feature?: string;
+  node?: string;
+  tags?: Record<string, string>;
+  model: string;
+  inputTokens?: number;
+  outputTokens?: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+  costUsd?: string;
+  occurredAt?: string;
+}
+
+export interface LlmUsageBatchResponse {
+  accepted: number;
+  duplicates: number;
+  totalCostUsd: string;
+  unpricedCalls: number;
+}
+
+export interface RevenueEventItem {
+  sourceEventId: string;
+  requestId?: string;
+  customerId: string;
+  planCode?: string;
+  feature: string;
+  credits: string;
+  estRevenueMinor: number;
+  occurredAt: string;
+}
+
+export interface RevenueEventBatchResponse {
+  accepted: number;
+  duplicates: number;
+}
+
+export interface CustomerUpsertRequest {
+  planCode?: string;
+  shortfallPolicy?: "BLOCK" | "ALLOW_UP_TO";
+  arrearsLimit?: string;
+  settlementMethod?: "NEXT_GRANT" | "PERIOD_CHARGE" | "MANUAL";
+}
+
+export interface CustomerResponse {
+  customerId: string;
+  planCode: string | null;
+  shortfallPolicy: string | null;
+  arrearsLimit: string | null;
+  settlementMethod: string | null;
+}
+
+export interface MarginQueryParams {
+  from: string;
+  to: string;
+  group?: "feature" | "customer" | "plan" | "node" | `tag:${string}`;
+  feature?: string;
+  customerId?: string;
+  memberId?: string;
+}
+
+export interface MarginRowResponse {
+  groupKey: string;
+  requests: number;
+  llmCalls: number;
+  credits: string;
+  estRevenueMinor: number | null;
+  costUsd: string;
+  unpricedCalls: number;
+}
+
+export interface MarginQueryResponse {
+  groupBy: string;
+  from: string;
+  to: string;
+  rows: MarginRowResponse[];
+}
+
+export interface QueuedUsageJob {
+  idempotencyKey: string;
+  payload: UsageReportRequest;
+}
+
+export interface UsageQueue {
+  enqueue(job: QueuedUsageJob): void;
+  size(): number;
+  flush(): Promise<void>;
+  close(): Promise<void>;
+}
+
+export class HantollyError extends Error {
+  readonly status: number;
+  readonly code: string;
+  readonly details: Record<string, unknown>;
+
+  constructor(
+    status: number,
+    code: string,
+    message: string,
+    details: Record<string, unknown> = {},
+  ) {
+    super(message);
+    this.name = "HantollyError";
+    this.status = status;
+    this.code = code;
+    this.details = details;
+  }
+}

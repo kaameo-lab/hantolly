@@ -1,0 +1,16 @@
+{
+  "name": "@hantolly/sdk",
+  "version": "0.1.0",
+  "description": "Zero-dependency TypeScript meter, LangChain/LangGraph callback, and client for Hantolly",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.ts"
+  }
+}
