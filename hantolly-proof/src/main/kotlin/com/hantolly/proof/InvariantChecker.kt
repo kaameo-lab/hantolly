@@ -5,6 +5,7 @@ import org.springframework.jdbc.core.simple.JdbcClient
 data class InvariantViolation(
     val invariant: String,
     val count: Long,
+    val detail: String? = null,
 )
 
 /**
