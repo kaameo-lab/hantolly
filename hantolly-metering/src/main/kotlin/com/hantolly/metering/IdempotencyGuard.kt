@@ -48,10 +48,10 @@ class IdempotencyGuard(
                 jdbc
                     .sql(
                         """
-                        INSERT INTO idempotency_record (tenant_id, key, endpoint, request_hash)
-                        VALUES (:tenantId, :key, :endpoint, :hash)
-                        ON CONFLICT (tenant_id, key) DO NOTHING
-                        RETURNING key
+                        insert into idempotency_record (tenant_id, key, endpoint, request_hash)
+                        values (:tenantId, :key, :endpoint, :hash)
+                        on conflict (tenant_id, key) do nothing
+                        returning key
                         """.trimIndent(),
                     ).param("tenantId", tenantId)
                     .param("key", key)
@@ -66,9 +66,9 @@ class IdempotencyGuard(
                     jdbc
                         .sql(
                             """
-                            SELECT endpoint, request_hash, http_status, response::text AS response_text
-                              FROM idempotency_record
-                             WHERE tenant_id = :tenantId AND key = :key
+                            select endpoint, request_hash, http_status, response::text as response_text
+                              from idempotency_record
+                             where tenant_id = :tenantId and key = :key
                             """.trimIndent(),
                         ).param("tenantId", tenantId)
                         .param("key", key)
@@ -95,10 +95,10 @@ class IdempotencyGuard(
                 jdbc
                     .sql(
                         """
-                        UPDATE idempotency_record
-                           SET http_status = :status, response = CAST(:response AS jsonb)
-                         WHERE tenant_id = :tenantId AND key = :key
-                         RETURNING response::text
+                        update idempotency_record
+                           set http_status = :status, response = cast(:response as jsonb)
+                         where tenant_id = :tenantId and key = :key
+                         returning response::text
                         """.trimIndent(),
                     ).param("status", result.httpStatus)
                     .param("response", result.bodyJson)
@@ -113,7 +113,7 @@ class IdempotencyGuard(
             )
         }
 
-    private data class StoredRecord(
+    private class StoredRecord(
         val endpoint: String,
         val requestHash: ByteArray,
         val httpStatus: Int,
