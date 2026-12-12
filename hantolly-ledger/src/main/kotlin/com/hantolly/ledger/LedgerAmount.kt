@@ -1,7 +1,7 @@
 package com.hantolly.ledger
 
 /**
- * Unit-agnostic ledger quantity scaled by 1,000 (1/1000 unit).
+ * Unit-agnostic ledger quantity scaled by 1,000,000 (1/1,000,000 unit, micros).
  * Keeps the ledger core reusable across credits, budgets, or currency units.
  */
 @JvmInline
@@ -19,6 +19,7 @@ value class LedgerAmount(
     override fun compareTo(other: LedgerAmount): Int = micros.compareTo(other.micros)
 
     companion object {
+        const val SCALE: Long = 1_000_000L
         val ZERO: LedgerAmount = LedgerAmount(0L)
     }
 }

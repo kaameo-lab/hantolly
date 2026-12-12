@@ -8,13 +8,13 @@ class RevenueRecognitionTest {
     @Test
     fun `cumulative floor recognition sums to exact paidMinor without rounding drift`() {
         val paidMinor = 9_900L
-        val grantedMicros = 1_000_000L // 1,000 units
+        val grantedMicros = 1_000L * LedgerAmount.SCALE // 1,000 units
         var consumed = 0L
         var recognized = 0L
         var sumOfDeltas = 0L
 
         repeat(1_000) {
-            consumed += 1_000L // 1 unit at a time
+            consumed += LedgerAmount.SCALE // 1 unit at a time
             val (nextRecognized, delta) =
                 RevenueRecognition.incrementalRecognizedMinor(
                     paidMinor = paidMinor,
@@ -38,7 +38,7 @@ class RevenueRecognitionTest {
                 paidMinor = 0L,
                 previousRecognizedMinor = 0L,
                 newConsumedMicros = 500_000L,
-                grantedMicros = 1_000_000L,
+                grantedMicros = LedgerAmount.SCALE,
             )
         assertEquals(0L, next)
         assertEquals(0L, delta)
@@ -47,7 +47,7 @@ class RevenueRecognitionTest {
     @Test
     fun `handles large amounts without Long overflow`() {
         val paidMinor = 10_000_000_000L // 10B KRW
-        val grantedMicros = 1_000_000_000_000L // 1B units
+        val grantedMicros = 1_000_000_000L * LedgerAmount.SCALE // 1B units
         val result =
             RevenueRecognition.cumulativeRecognizedMinor(
                 paidMinor = paidMinor,
