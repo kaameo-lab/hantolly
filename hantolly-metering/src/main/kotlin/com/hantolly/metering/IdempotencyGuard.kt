@@ -30,10 +30,11 @@ class IdempotencyGuard(
     private val jdbc: JdbcClient,
     transactionManager: PlatformTransactionManager,
 ) {
-    private val txTemplate = TransactionTemplate(transactionManager).apply {
-        isolationLevel = TransactionDefinition.ISOLATION_READ_COMMITTED
-        propagationBehavior = TransactionDefinition.PROPAGATION_REQUIRED
-    }
+    private val txTemplate =
+        TransactionTemplate(transactionManager).apply {
+            isolationLevel = TransactionDefinition.ISOLATION_READ_COMMITTED
+            propagationBehavior = TransactionDefinition.PROPAGATION_REQUIRED
+        }
 
     fun execute(
         tenantId: UUID,
@@ -41,73 +42,76 @@ class IdempotencyGuard(
         endpoint: String,
         requestHash: ByteArray,
         action: () -> IdempotentResponse,
-    ): IdempotencyExecution = txTemplate.execute {
-        val claimed = jdbc.sql(
-            """
-            INSERT INTO idempotency_record (tenant_id, key, endpoint, request_hash)
-            VALUES (:tenantId, :key, :endpoint, :hash)
-            ON CONFLICT (tenant_id, key) DO NOTHING
-            RETURNING key
-            """.trimIndent(),
-        )
-            .param("tenantId", tenantId)
-            .param("key", key)
-            .param("endpoint", endpoint)
-            .param("hash", requestHash)
-            .query(String::class.java)
-            .optional()
-            .isPresent
+    ): IdempotencyExecution =
+        txTemplate.execute {
+            val claimed =
+                jdbc
+                    .sql(
+                        """
+                        INSERT INTO idempotency_record (tenant_id, key, endpoint, request_hash)
+                        VALUES (:tenantId, :key, :endpoint, :hash)
+                        ON CONFLICT (tenant_id, key) DO NOTHING
+                        RETURNING key
+                        """.trimIndent(),
+                    ).param("tenantId", tenantId)
+                    .param("key", key)
+                    .param("endpoint", endpoint)
+                    .param("hash", requestHash)
+                    .query(String::class.java)
+                    .optional()
+                    .isPresent
 
-        if (!claimed) {
-            val existing = jdbc.sql(
-                """
-                SELECT endpoint, request_hash, http_status, response::text AS response_text
-                  FROM idempotency_record
-                 WHERE tenant_id = :tenantId AND key = :key
-                """.trimIndent(),
-            )
-                .param("tenantId", tenantId)
-                .param("key", key)
-                .query { rs, _ ->
-                    StoredRecord(
-                        endpoint = rs.getString("endpoint"),
-                        requestHash = rs.getBytes("request_hash"),
-                        httpStatus = rs.getInt("http_status"),
-                        responseText = rs.getString("response_text"),
-                    )
+            if (!claimed) {
+                val existing =
+                    jdbc
+                        .sql(
+                            """
+                            SELECT endpoint, request_hash, http_status, response::text AS response_text
+                              FROM idempotency_record
+                             WHERE tenant_id = :tenantId AND key = :key
+                            """.trimIndent(),
+                        ).param("tenantId", tenantId)
+                        .param("key", key)
+                        .query { rs, _ ->
+                            StoredRecord(
+                                endpoint = rs.getString("endpoint"),
+                                requestHash = rs.getBytes("request_hash"),
+                                httpStatus = rs.getInt("http_status"),
+                                responseText = rs.getString("response_text"),
+                            )
+                        }.single()
+
+                if (existing.endpoint != endpoint || !existing.requestHash.contentEquals(requestHash)) {
+                    throw IdempotencyConflictException(key)
                 }
-                .single()
-
-            if (existing.endpoint != endpoint || !existing.requestHash.contentEquals(requestHash)) {
-                throw IdempotencyConflictException(key)
+                return@execute IdempotencyExecution(
+                    response = IdempotentResponse(existing.httpStatus, existing.responseText),
+                    replayed = true,
+                )
             }
-            return@execute IdempotencyExecution(
-                response = IdempotentResponse(existing.httpStatus, existing.responseText),
-                replayed = true,
+
+            val result = action()
+            val canonicalJson =
+                jdbc
+                    .sql(
+                        """
+                        UPDATE idempotency_record
+                           SET http_status = :status, response = CAST(:response AS jsonb)
+                         WHERE tenant_id = :tenantId AND key = :key
+                         RETURNING response::text
+                        """.trimIndent(),
+                    ).param("status", result.httpStatus)
+                    .param("response", result.bodyJson)
+                    .param("tenantId", tenantId)
+                    .param("key", key)
+                    .query(String::class.java)
+                    .single()
+
+            IdempotencyExecution(
+                response = IdempotentResponse(result.httpStatus, canonicalJson),
+                replayed = false,
             )
         }
-
-        val result = action()
-        val canonicalJson = jdbc.sql(
-            """
-            UPDATE idempotency_record
-               SET http_status = :status, response = CAST(:response AS jsonb)
-             WHERE tenant_id = :tenantId AND key = :key
-             RETURNING response::text
-            """.trimIndent(),
-        )
-            .param("status", result.httpStatus)
-            .param("response", result.bodyJson)
-            .param("tenantId", tenantId)
-            .param("key", key)
-            .query(String::class.java)
-            .single()
-
-        IdempotencyExecution(
-            response = IdempotentResponse(result.httpStatus, canonicalJson),
-            replayed = false,
-        )
-    }
 
     private data class StoredRecord(
         val endpoint: String,
