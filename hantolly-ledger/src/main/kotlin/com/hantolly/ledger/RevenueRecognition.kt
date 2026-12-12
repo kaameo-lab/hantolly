@@ -18,7 +18,8 @@ object RevenueRecognition {
             "consumedMicros ($consumedMicros) must be in 0..$grantedMicros"
         }
         if (paidMinor == 0L || consumedMicros == 0L) return 0L
-        return BigInteger.valueOf(paidMinor)
+        return BigInteger
+            .valueOf(paidMinor)
             .multiply(BigInteger.valueOf(consumedMicros))
             .divide(BigInteger.valueOf(grantedMicros))
             .longValueExact()

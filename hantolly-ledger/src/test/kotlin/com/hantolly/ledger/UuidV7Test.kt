@@ -26,7 +26,10 @@ class UuidV7Test {
         }
     }
 
-    private fun compareUnsigned(a: UUID, b: UUID): Int {
+    private fun compareUnsigned(
+        a: UUID,
+        b: UUID,
+    ): Int {
         val hi = java.lang.Long.compareUnsigned(a.mostSignificantBits, b.mostSignificantBits)
         return if (hi != 0) hi else java.lang.Long.compareUnsigned(a.leastSignificantBits, b.leastSignificantBits)
     }

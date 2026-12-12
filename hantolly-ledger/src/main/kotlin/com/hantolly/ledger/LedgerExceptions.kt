@@ -2,7 +2,9 @@ package com.hantolly.ledger
 
 import java.util.UUID
 
-sealed class LedgerException(message: String) : RuntimeException(message)
+sealed class LedgerException(
+    message: String,
+) : RuntimeException(message)
 
 class InsufficientBalanceException(
     val available: LedgerAmount,

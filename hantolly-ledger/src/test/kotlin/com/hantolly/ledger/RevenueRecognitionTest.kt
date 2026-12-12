@@ -15,12 +15,13 @@ class RevenueRecognitionTest {
 
         repeat(1_000) {
             consumed += 1_000L // 1 unit at a time
-            val (nextRecognized, delta) = RevenueRecognition.incrementalRecognizedMinor(
-                paidMinor = paidMinor,
-                previousRecognizedMinor = recognized,
-                newConsumedMicros = consumed,
-                grantedMicros = grantedMicros,
-            )
+            val (nextRecognized, delta) =
+                RevenueRecognition.incrementalRecognizedMinor(
+                    paidMinor = paidMinor,
+                    previousRecognizedMinor = recognized,
+                    newConsumedMicros = consumed,
+                    grantedMicros = grantedMicros,
+                )
             assertTrue(delta == 9L || delta == 10L)
             recognized = nextRecognized
             sumOfDeltas += delta
@@ -32,12 +33,13 @@ class RevenueRecognitionTest {
 
     @Test
     fun `promo lot with zero paidMinor always recognizes zero`() {
-        val (next, delta) = RevenueRecognition.incrementalRecognizedMinor(
-            paidMinor = 0L,
-            previousRecognizedMinor = 0L,
-            newConsumedMicros = 500_000L,
-            grantedMicros = 1_000_000L,
-        )
+        val (next, delta) =
+            RevenueRecognition.incrementalRecognizedMinor(
+                paidMinor = 0L,
+                previousRecognizedMinor = 0L,
+                newConsumedMicros = 500_000L,
+                grantedMicros = 1_000_000L,
+            )
         assertEquals(0L, next)
         assertEquals(0L, delta)
     }
@@ -46,11 +48,12 @@ class RevenueRecognitionTest {
     fun `handles large amounts without Long overflow`() {
         val paidMinor = 10_000_000_000L // 10B KRW
         val grantedMicros = 1_000_000_000_000L // 1B units
-        val result = RevenueRecognition.cumulativeRecognizedMinor(
-            paidMinor = paidMinor,
-            consumedMicros = grantedMicros,
-            grantedMicros = grantedMicros,
-        )
+        val result =
+            RevenueRecognition.cumulativeRecognizedMinor(
+                paidMinor = paidMinor,
+                consumedMicros = grantedMicros,
+                grantedMicros = grantedMicros,
+            )
         assertEquals(paidMinor, result)
     }
 }
