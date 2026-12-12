@@ -18,6 +18,8 @@ The following modules are licensed under the **Apache License 2.0 (`Apache-2.0`)
 
 - `hantolly-api-model/`
 - `hantolly-sdk/`
+- `sdk-typescript/`
+- `examples/`
 
 ## Dependency Boundary & REUSE Metadata
 

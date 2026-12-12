@@ -6,6 +6,7 @@ spring-boot = "4.1.3"
 spring-dependency-management = "1.1.7"
 spotless = "8.12.0"
 ktlint = "1.8.0"
+springdoc = "3.2.1"
 
 [plugins]
 kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }
@@ -22,9 +23,10 @@ spring-boot-starter-webmvc = { module = "org.springframework.boot:spring-boot-st
 spring-boot-starter-jdbc = { module = "org.springframework.boot:spring-boot-starter-jdbc" }
 spring-boot-starter-flyway = { module = "org.springframework.boot:spring-boot-starter-flyway" }
 
-# Kotlin / Jackson
+# Kotlin / Jackson / OpenAPI
 kotlin-reflect = { module = "org.jetbrains.kotlin:kotlin-reflect" }
 jackson-module-kotlin = { module = "tools.jackson.module:jackson-module-kotlin" }
+springdoc-openapi-starter-webmvc-ui = { module = "org.springdoc:springdoc-openapi-starter-webmvc-ui", version.ref = "springdoc" }
 
 # Database / Migrations / Pool
 postgresql = { module = "org.postgresql:postgresql" }

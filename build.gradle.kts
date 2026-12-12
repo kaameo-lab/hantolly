@@ -11,6 +11,7 @@ plugins {
 }
 
 val apacheModules = setOf("hantolly-api-model", "hantolly-sdk")
+val apacheExtraPaths = setOf("sdk-typescript", "examples")
 val agplModules = setOf("hantolly-ledger", "hantolly-metering", "hantolly-api", "hantolly-proof")
 
 val serverJavaVersion =
@@ -130,7 +131,7 @@ val verifyReuseMetadata =
             }
 
             val reuseText = if (file("REUSE.toml").isFile) file("REUSE.toml").readText() else ""
-            apacheModules.forEach { mod ->
+            (apacheModules + apacheExtraPaths).forEach { mod ->
                 if (!file("$mod/LICENSE").isFile) missing += "Missing Apache-2.0 LICENSE in $mod/"
                 if (!reuseText.contains("\"$mod/**\"")) missing += "REUSE.toml does not declare Apache-2.0 path for $mod"
             }
