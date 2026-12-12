@@ -79,6 +79,83 @@ data class ReleaseResult(
     val walletBalance: LedgerAmount,
 )
 
+data class DebitCommand(
+    val tenantId: UUID,
+    val customerId: String,
+    val feature: String,
+    val quantity: Long,
+    val unitPrice: LedgerAmount,
+    val originKey: String? = null,
+    val offline: Boolean = false,
+    val occurredAt: Instant? = null,
+    val requestId: String? = null,
+) {
+    init {
+        require(quantity > 0) { "quantity must be positive" }
+        require(unitPrice.micros >= 0) { "unitPrice must be non-negative" }
+    }
+}
+
+data class DebitResult(
+    val txnId: UUID?,
+    val debitedFromWallet: LedgerAmount,
+    val addedToArrears: LedgerAmount,
+    val recognizedMinor: Long,
+    val walletBalance: LedgerAmount,
+    val arrearsBalance: LedgerAmount,
+    val reconciledReservationId: UUID? = null,
+)
+
+data class RefundCommand(
+    val tenantId: UUID,
+    val lotId: UUID,
+    val source: RefundSource,
+    val amount: LedgerAmount,
+    val refundedMinor: Long,
+    val actor: String,
+    val reason: String,
+) {
+    init {
+        require(amount.micros > 0) { "Refund amount must be positive" }
+        require(refundedMinor >= 0) { "refundedMinor must be non-negative" }
+        require(actor.isNotBlank()) { "actor must not be blank" }
+        require(reason.isNotBlank()) { "reason must not be blank" }
+    }
+}
+
+data class RefundResult(
+    val txnId: UUID,
+    val lotId: UUID,
+    val refundedAmount: LedgerAmount,
+    val refundedMinor: Long,
+    val walletBalance: LedgerAmount,
+)
+
+data class AdjustCommand(
+    val tenantId: UUID,
+    val customerId: String,
+    val delta: LedgerAmount,
+    val paidMinor: Long = 0L,
+    val expiresAt: Instant? = null,
+    val actor: String,
+    val reason: String,
+) {
+    init {
+        require(delta.micros != 0L) { "Adjustment delta must be non-zero" }
+        require(paidMinor >= 0) { "paidMinor must be non-negative" }
+        require(actor.isNotBlank()) { "actor must not be blank" }
+        require(reason.isNotBlank()) { "reason must not be blank" }
+    }
+}
+
+data class AdjustResult(
+    val txnId: UUID,
+    val createdLotId: UUID?,
+    val settledArrears: LedgerAmount,
+    val walletBalance: LedgerAmount,
+    val arrearsBalance: LedgerAmount,
+)
+
 data class BalanceSnapshot(
     val customerId: String,
     val wallet: LedgerAmount,

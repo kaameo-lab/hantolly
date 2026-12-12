@@ -4,16 +4,13 @@ import org.springframework.jdbc.core.simple.JdbcClient
 import org.springframework.transaction.PlatformTransactionManager
 import org.springframework.transaction.TransactionDefinition
 import org.springframework.transaction.support.TransactionTemplate
-import java.sql.Timestamp
 import java.time.Instant
-import java.time.OffsetDateTime
-import java.time.ZoneOffset
 import java.util.UUID
 
 /**
  * Unit-agnostic double-entry ledger engine backed by PostgreSQL and Spring JdbcClient.
  *
- * Deadlock-free lock order enforced on every mutating operation:
+ * Deadlock-free lock order enforced on every mutating operation (ADR-0003):
  * 1. account(WALLET:{customer}) FOR UPDATE
  * 2. account(HOLD:{customer}) FOR UPDATE (when needed)
  * 3. account(ARREARS:{customer}) FOR UPDATE (when needed)
@@ -21,9 +18,14 @@ import java.util.UUID
  * 5. ledger_lot / arrears_item FOR UPDATE (deterministic order)
  */
 class LedgerEngine(
-    private val jdbc: JdbcClient,
+    jdbc: JdbcClient,
     transactionManager: PlatformTransactionManager,
 ) {
+    private val accountRepo = LedgerAccountRepository(jdbc)
+    private val journalRepo = JournalRepository(jdbc)
+    private val lotRepo = LedgerLotRepository(jdbc)
+    private val reservationRepo = ReservationRepository(jdbc)
+
     private val readCommittedTx =
         TransactionTemplate(transactionManager).apply {
             isolationLevel = TransactionDefinition.ISOLATION_READ_COMMITTED
@@ -33,734 +35,315 @@ class LedgerEngine(
     fun grant(cmd: GrantCommand): GrantResult =
         readCommittedTx.execute {
             val accounts =
-                ensureAndLockCustomerAccounts(
+                accountRepo.ensureAndLockCustomerAccounts(
                     tenantId = cmd.tenantId,
                     customerId = cmd.customerId,
                     lockHold = false,
                     lockArrears = true,
                 )
-            val issuedAccountId = ensureSystemAccount(cmd.tenantId, AccountKind.ISSUED, null)
+            val issuedAccountId = accountRepo.ensureSystemAccount(cmd.tenantId, AccountKind.ISSUED)
+            val grantTxnId = journalRepo.insertTxn(cmd.tenantId, TxnType.GRANT, refId = cmd.sourceRef)
+            journalRepo.insertEntry(grantTxnId, issuedAccountId, -cmd.amount.micros)
+            journalRepo.insertEntry(grantTxnId, accounts.walletId, cmd.amount.micros)
 
-            val grantTxnId =
-                insertJournalTxn(
-                    tenantId = cmd.tenantId,
-                    type = TxnType.GRANT,
-                    refId = cmd.sourceRef,
+            val walletAfterGrant = Math.addExact(accounts.walletBalance, cmd.amount.micros)
+            accountRepo.updateBalance(accounts.walletId, walletAfterGrant)
+
+            val lotId =
+                lotRepo.insertLot(
+                    LotInsertSpec(
+                        tenantId = cmd.tenantId,
+                        customerId = cmd.customerId,
+                        grantedMicros = cmd.amount.micros,
+                        paidMinor = cmd.paidMinor,
+                        expiresAt = cmd.expiresAt,
+                        sourceType = cmd.sourceType,
+                        sourceRef = cmd.sourceRef,
+                    ),
                 )
-            insertJournalEntry(grantTxnId, issuedAccountId, -cmd.amount.micros)
-            insertJournalEntry(grantTxnId, accounts.walletId, cmd.amount.micros)
 
-            var walletBalance = accounts.walletBalance + cmd.amount.micros
-            updateAccountBalance(accounts.walletId, walletBalance)
+            val settlement =
+                settleArrearsFromLot(
+                    SettlementContext(
+                        tenantId = cmd.tenantId,
+                        customerId = cmd.customerId,
+                        accounts = accounts,
+                        walletBalance = walletAfterGrant,
+                        lotId = lotId,
+                        lotGrantedMicros = cmd.amount.micros,
+                        lotPaidMinor = cmd.paidMinor,
+                    ),
+                )
 
-            val lotId = UuidV7.generate()
-            jdbc
-                .sql(
-                    """
-                    INSERT INTO ledger_lot (
-                      id, tenant_id, customer_id, granted, available, paid_minor, expires_at, source_type, source_ref
-                    ) VALUES (
-                      :id, :tenantId, :customerId, :granted, :available, :paidMinor, :expiresAt, :sourceType, :sourceRef
-                    )
-                    """.trimIndent(),
-                ).param("id", lotId)
-                .param("tenantId", cmd.tenantId)
-                .param("customerId", cmd.customerId)
-                .param("granted", cmd.amount.micros)
-                .param("available", cmd.amount.micros)
-                .param("paidMinor", cmd.paidMinor)
-                .param("expiresAt", cmd.expiresAt?.let { OffsetDateTime.ofInstant(it, ZoneOffset.UTC) })
-                .param("sourceType", cmd.sourceType.name)
-                .param("sourceRef", cmd.sourceRef)
-                .update()
-
-            var arrearsBalance = accounts.arrearsBalance
-            var totalSettled = 0L
-
-            if (arrearsBalance < 0L) {
-                var lotAvailable = cmd.amount.micros
-                var lotConsumed = 0L
-                var lotRecognized = 0L
-
-                val unsettled =
-                    jdbc
-                        .sql(
-                            """
-                            SELECT txn_id, feature, amount, settled, occurred_at
-                              FROM arrears_item
-                             WHERE tenant_id = :tenantId AND customer_id = :customerId AND settled < amount
-                             ORDER BY txn_id ASC
-                             FOR UPDATE
-                            """.trimIndent(),
-                        ).param("tenantId", cmd.tenantId)
-                        .param("customerId", cmd.customerId)
-                        .query { rs, _ ->
-                            ArrearsRow(
-                                txnId = rs.getObject("txn_id", UUID::class.java),
-                                feature = rs.getString("feature"),
-                                amount = rs.getLong("amount"),
-                                settled = rs.getLong("settled"),
-                                occurredAt = rs.getTimestamp("occurred_at").toInstant(),
-                            )
-                        }.list()
-
-                for (item in unsettled) {
-                    if (lotAvailable <= 0L) break
-                    val remaining = item.amount - item.settled
-                    val pay = minOf(lotAvailable, remaining)
-
-                    jdbc
-                        .sql("UPDATE arrears_item SET settled = settled + :pay WHERE txn_id = :txnId")
-                        .param("pay", pay)
-                        .param("txnId", item.txnId)
-                        .update()
-
-                    lotAvailable -= pay
-                    lotConsumed += pay
-                    val (newRec, deltaRev) =
-                        RevenueRecognition.incrementalRecognizedMinor(
-                            paidMinor = cmd.paidMinor,
-                            previousRecognizedMinor = lotRecognized,
-                            newConsumedMicros = lotConsumed,
-                            grantedMicros = cmd.amount.micros,
-                        )
-                    lotRecognized = newRec
-
-                    val settleTxnId =
-                        insertJournalTxn(
-                            tenantId = cmd.tenantId,
-                            type = TxnType.SETTLE,
-                            refId = item.txnId.toString(),
-                        )
-                    insertJournalEntry(settleTxnId, accounts.walletId, -pay)
-                    insertJournalEntry(settleTxnId, accounts.arrearsId, pay)
-
-                    walletBalance -= pay
-                    arrearsBalance += pay
-                    totalSettled += pay
-
-                    jdbc
-                        .sql(
-                            """
-                            INSERT INTO lot_consumption (txn_id, lot_id, feature, amount, revenue_minor, occurred_at)
-                            VALUES (:txnId, :lotId, :feature, :amount, :revenueMinor, :occurredAt)
-                            """.trimIndent(),
-                        ).param("txnId", settleTxnId)
-                        .param("lotId", lotId)
-                        .param("feature", item.feature)
-                        .param("amount", pay)
-                        .param("revenueMinor", deltaRev)
-                        .param("occurredAt", OffsetDateTime.ofInstant(item.occurredAt, ZoneOffset.UTC))
-                        .update()
-                }
-
-                if (totalSettled > 0L) {
-                    jdbc
-                        .sql(
-                            """
-                            UPDATE ledger_lot
-                               SET available = :available, consumed = :consumed, recognized_minor = :recognized
-                             WHERE id = :lotId
-                            """.trimIndent(),
-                        ).param("available", lotAvailable)
-                        .param("consumed", lotConsumed)
-                        .param("recognized", lotRecognized)
-                        .param("lotId", lotId)
-                        .update()
-
-                    updateAccountBalance(accounts.walletId, walletBalance)
-                    updateAccountBalance(accounts.arrearsId, arrearsBalance)
-                }
-            }
-
-            jdbc
-                .sql(
-                    """
-                    INSERT INTO outbox (tenant_id, topic, payload)
-                    VALUES (:tenantId, 'credit.granted', CAST(:payload AS jsonb))
-                    """.trimIndent(),
-                ).param("tenantId", cmd.tenantId)
-                .param(
-                    "payload",
-                    """{"txn_id":"$grantTxnId","lot_id":"$lotId","customer_id":"${escapeJson(
-                        cmd.customerId,
-                    )}","amount":${cmd.amount.micros}}""",
-                ).update()
+            journalRepo.recordGrantedOutbox(
+                tenantId = cmd.tenantId,
+                txnId = grantTxnId,
+                lotId = lotId,
+                customerId = cmd.customerId,
+                amountMicros = cmd.amount.micros,
+            )
 
             GrantResult(
                 txnId = grantTxnId,
                 lotId = lotId,
-                settledArrears = LedgerAmount(totalSettled),
-                walletBalance = LedgerAmount(walletBalance),
-                arrearsBalance = LedgerAmount(arrearsBalance),
+                settledArrears = LedgerAmount(settlement.settledMicros),
+                walletBalance = LedgerAmount(settlement.walletBalance),
+                arrearsBalance = LedgerAmount(settlement.arrearsBalance),
             )
         }
 
     fun reserve(cmd: ReserveCommand): ReserveResult =
         readCommittedTx.execute {
             val accounts =
-                ensureAndLockCustomerAccounts(
+                accountRepo.ensureAndLockCustomerAccounts(
                     tenantId = cmd.tenantId,
                     customerId = cmd.customerId,
                     lockHold = true,
                     lockArrears = false,
                 )
-
             val expiredSum = expireOverdueLots(cmd.tenantId, cmd.customerId, accounts.walletId)
-            val currentWallet = accounts.walletBalance - expiredSum
+            val currentWallet = Math.subtractExact(accounts.walletBalance, expiredSum)
             val required = cmd.unitPrice * cmd.quantity
-
             val reservationId = UuidV7.generate()
-            val expiresAt =
-                jdbc
-                    .sql("SELECT now() + (:ttl || ' seconds')::interval AS exp")
-                    .param("ttl", cmd.ttlSeconds)
-                    .query(Timestamp::class.java)
-                    .single()
-                    .toInstant()
+            val expiresAt = reservationRepo.computeExpiry(cmd.ttlSeconds)
 
             if (required.micros > 0L) {
-                val updated =
-                    jdbc
-                        .sql(
-                            """
-                            UPDATE account
-                               SET balance = balance - :amount
-                             WHERE id = :walletId AND balance >= :amount
-                            """.trimIndent(),
-                        ).param("amount", required.micros)
-                        .param("walletId", accounts.walletId)
-                        .update()
-
-                if (updated == 0) {
-                    throw InsufficientBalanceException(
-                        available = LedgerAmount(currentWallet),
-                        required = required,
-                    )
+                if (!accountRepo.tryDeductBalance(accounts.walletId, required.micros)) {
+                    throw InsufficientBalanceException(LedgerAmount(currentWallet), required)
                 }
-
-                jdbc
-                    .sql("UPDATE account SET balance = balance + :amount WHERE id = :holdId")
-                    .param("amount", required.micros)
-                    .param("holdId", accounts.holdId)
-                    .update()
+                accountRepo.addBalance(accounts.requireHoldId(), required.micros)
             }
 
-            jdbc
-                .sql(
-                    """
-                    INSERT INTO reservation (
-                      id, tenant_id, customer_id, feature, idem_key, quantity, price_from, unit_price, amount, status, expires_at
-                    ) VALUES (
-                      :id, :tenantId, :customerId, :feature, :idemKey, :quantity, :priceFrom, :unitPrice, :amount, 'HELD', :expiresAt
-                    )
-                    """.trimIndent(),
-                ).param("id", reservationId)
-                .param("tenantId", cmd.tenantId)
-                .param("customerId", cmd.customerId)
-                .param("feature", cmd.feature)
-                .param("idemKey", cmd.idemKey)
-                .param("quantity", cmd.quantity)
-                .param("priceFrom", OffsetDateTime.ofInstant(cmd.priceFrom, ZoneOffset.UTC))
-                .param("unitPrice", cmd.unitPrice.micros)
-                .param("amount", required.micros)
-                .param("expiresAt", OffsetDateTime.ofInstant(expiresAt, ZoneOffset.UTC))
-                .update()
+            reservationRepo.insert(
+                ReservationInsertSpec(
+                    id = reservationId,
+                    tenantId = cmd.tenantId,
+                    customerId = cmd.customerId,
+                    feature = cmd.feature,
+                    idemKey = cmd.idemKey,
+                    quantity = cmd.quantity,
+                    priceFrom = cmd.priceFrom,
+                    unitPrice = cmd.unitPrice.micros,
+                    amount = required.micros,
+                    expiresAt = expiresAt,
+                ),
+            )
 
             if (required.micros > 0L) {
-                val activeLots =
-                    jdbc
-                        .sql(
-                            """
-                            SELECT id, available
-                              FROM ledger_lot
-                             WHERE tenant_id = :tenantId
-                               AND customer_id = :customerId
-                               AND available > 0
-                               AND (expires_at IS NULL OR expires_at > now())
-                             ORDER BY expires_at NULLS LAST, id ASC
-                             FOR UPDATE
-                            """.trimIndent(),
-                        ).param("tenantId", cmd.tenantId)
-                        .param("customerId", cmd.customerId)
-                        .query { rs, _ -> rs.getObject("id", UUID::class.java) to rs.getLong("available") }
-                        .list()
-
-                var remaining = required.micros
-                var holdOrder = 1
-                for ((lotId, avail) in activeLots) {
-                    if (remaining <= 0L) break
-                    val take = minOf(remaining, avail)
-                    jdbc
-                        .sql(
-                            """
-                            UPDATE ledger_lot
-                               SET available = available - :take, held = held + :take
-                             WHERE id = :lotId
-                            """.trimIndent(),
-                        ).param("take", take)
-                        .param("lotId", lotId)
-                        .update()
-
-                    jdbc
-                        .sql(
-                            """
-                            INSERT INTO lot_hold (reservation_id, lot_id, hold_order, amount)
-                            VALUES (:resId, :lotId, :holdOrder, :amount)
-                            """.trimIndent(),
-                        ).param("resId", reservationId)
-                        .param("lotId", lotId)
-                        .param("holdOrder", holdOrder++)
-                        .param("amount", take)
-                        .update()
-
-                    remaining -= take
-                }
-
-                check(remaining == 0L) {
-                    "Ledger invariant broken: wallet had sufficient balance but active lots lacked $remaining micros"
-                }
-
-                val txnId =
-                    insertJournalTxn(
-                        tenantId = cmd.tenantId,
-                        type = TxnType.RESERVE,
-                        refId = reservationId.toString(),
-                    )
-                insertJournalEntry(txnId, accounts.walletId, -required.micros)
-                insertJournalEntry(txnId, accounts.holdId, required.micros)
+                holdLotsFifo(cmd.tenantId, cmd.customerId, reservationId, required.micros)
+                val txnId = journalRepo.insertTxn(cmd.tenantId, TxnType.RESERVE, refId = reservationId.toString())
+                journalRepo.insertEntry(txnId, accounts.walletId, -required.micros)
+                journalRepo.insertEntry(txnId, accounts.requireHoldId(), required.micros)
             }
 
             ReserveResult(
                 reservationId = reservationId,
                 reservedAmount = required,
                 priceFrom = cmd.priceFrom,
-                walletBalance = LedgerAmount(currentWallet - required.micros),
+                walletBalance = LedgerAmount(Math.subtractExact(currentWallet, required.micros)),
                 expiresAt = expiresAt,
             )
         }
 
     fun commit(cmd: CommitCommand): CommitResult =
         readCommittedTx.execute {
-            val customerId =
-                jdbc
-                    .sql(
-                        "SELECT customer_id FROM reservation WHERE id = :id AND tenant_id = :tenantId",
-                    ).param("id", cmd.reservationId)
-                    .param("tenantId", cmd.tenantId)
-                    .query(String::class.java)
-                    .optional()
-                    .orElseThrow { ReservationNotFoundException(cmd.reservationId) }
-
-            val accounts =
-                ensureAndLockCustomerAccounts(
-                    tenantId = cmd.tenantId,
-                    customerId = customerId,
-                    lockHold = true,
-                    lockArrears = false,
-                )
-
-            val res =
-                jdbc
-                    .sql(
-                        """
-                        SELECT id, feature, quantity, unit_price, amount, status
-                          FROM reservation
-                         WHERE id = :id AND tenant_id = :tenantId
-                         FOR UPDATE
-                        """.trimIndent(),
-                    ).param("id", cmd.reservationId)
-                    .param("tenantId", cmd.tenantId)
-                    .query { rs, _ ->
-                        ReservationRow(
-                            id = rs.getObject("id", UUID::class.java),
-                            feature = rs.getString("feature"),
-                            quantity = rs.getLong("quantity"),
-                            unitPrice = rs.getLong("unit_price"),
-                            amount = rs.getLong("amount"),
-                            status = ReservationStatus.valueOf(rs.getString("status")),
-                        )
-                    }.single()
-
-            when (res.status) {
-                ReservationStatus.EXPIRED -> {
-                    throw ReservationExpiredException(cmd.reservationId)
-                }
-
-                ReservationStatus.COMMITTED, ReservationStatus.RELEASED -> {
-                    throw ReservationAlreadyFinalizedException(cmd.reservationId, res.status)
-                }
-
-                ReservationStatus.HELD -> {
-                    Unit
-                }
-            }
-
-            val qtyActual = cmd.quantityActual ?: res.quantity
-            if (qtyActual < 0L || qtyActual > res.quantity) {
-                throw ExceedsReservedQuantityException(res.quantity, qtyActual)
-            }
-
-            val commitAmt = Math.multiplyExact(qtyActual, res.unitPrice)
-            val releaseAmt = res.amount - commitAmt
-
-            val holds =
-                jdbc
-                    .sql(
-                        """
-                        SELECT lot_id, hold_order, amount
-                          FROM lot_hold
-                         WHERE reservation_id = :resId
-                         ORDER BY hold_order ASC
-                        """.trimIndent(),
-                    ).param("resId", cmd.reservationId)
-                    .query { rs, _ ->
-                        LotHoldRow(
-                            lotId = rs.getObject("lot_id", UUID::class.java),
-                            holdOrder = rs.getInt("hold_order"),
-                            amount = rs.getLong("amount"),
-                        )
-                    }.list()
-
-            val lockedLots = lockLotsById(holds.map { it.lotId })
-
-            // Release excess in reverse hold_order (latest-expiring lot first)
-            val releasedByLot = mutableMapOf<UUID, Long>()
-            var remainingRelease = releaseAmt
-            var totalReturnedToWallet = 0L
-            var totalExpiredOnRelease = 0L
-
-            for (hold in holds.asReversed()) {
-                if (remainingRelease <= 0L) break
-                val rel = minOf(remainingRelease, hold.amount)
-                releasedByLot[hold.lotId] = rel
-                remainingRelease -= rel
-
-                val lot = lockedLots.getValue(hold.lotId)
-                if (lot.isExpiredNow) {
-                    jdbc
-                        .sql("UPDATE ledger_lot SET held = held - :rel, expired = expired + :rel WHERE id = :id")
-                        .param("rel", rel)
-                        .param("id", lot.id)
-                        .update()
-                    totalExpiredOnRelease += rel
-                } else {
-                    jdbc
-                        .sql("UPDATE ledger_lot SET held = held - :rel, available = available + :rel WHERE id = :id")
-                        .param("rel", rel)
-                        .param("id", lot.id)
-                        .update()
-                    totalReturnedToWallet += rel
-                }
-            }
-
-            // Consume remaining held amount in FIFO hold_order
-            val consumptions = mutableListOf<Triple<UUID, Long, Long>>() // lotId, used, deltaRev
-            var totalRecognized = 0L
-
-            for (hold in holds) {
-                val rel = releasedByLot[hold.lotId] ?: 0L
-                val used = hold.amount - rel
-                if (used <= 0L) continue
-
-                val lot = lockedLots.getValue(hold.lotId)
-                val newConsumed = lot.consumed + used
-                val (newRec, deltaRev) =
-                    RevenueRecognition.incrementalRecognizedMinor(
-                        paidMinor = lot.paidMinor,
-                        previousRecognizedMinor = lot.recognizedMinor,
-                        newConsumedMicros = newConsumed,
-                        grantedMicros = lot.granted,
-                    )
-
-                jdbc
-                    .sql(
-                        """
-                        UPDATE ledger_lot
-                           SET held = held - :used, consumed = :newConsumed, recognized_minor = :newRec
-                         WHERE id = :id
-                        """.trimIndent(),
-                    ).param("used", used)
-                    .param("newConsumed", newConsumed)
-                    .param("newRec", newRec)
-                    .param("id", lot.id)
-                    .update()
-
-                consumptions += Triple(lot.id, used, deltaRev)
-                totalRecognized += deltaRev
-            }
-
-            val newWalletBalance = accounts.walletBalance + totalReturnedToWallet
-            if (res.amount > 0L) {
-                jdbc
-                    .sql("UPDATE account SET balance = balance - :amt WHERE id = :holdId")
-                    .param("amt", res.amount)
-                    .param("holdId", accounts.holdId)
-                    .update()
-            }
-            if (totalReturnedToWallet > 0L) {
-                updateAccountBalance(accounts.walletId, newWalletBalance)
-            }
-
-            var commitTxnId: UUID? = null
-            if (res.amount > 0L) {
-                val txnId =
-                    insertJournalTxn(
-                        tenantId = cmd.tenantId,
-                        type = TxnType.COMMIT,
-                        refId = cmd.reservationId.toString(),
-                    )
-                commitTxnId = txnId
-                insertJournalEntry(txnId, accounts.holdId, -res.amount)
-                if (commitAmt > 0L) {
-                    val consumedAccountId = ensureSystemAccount(cmd.tenantId, AccountKind.CONSUMED, res.feature)
-                    insertJournalEntry(txnId, consumedAccountId, commitAmt)
-                }
-                if (totalReturnedToWallet > 0L) {
-                    insertJournalEntry(txnId, accounts.walletId, totalReturnedToWallet)
-                }
-                if (totalExpiredOnRelease > 0L) {
-                    val expiredAccountId = ensureSystemAccount(cmd.tenantId, AccountKind.EXPIRED, null)
-                    insertJournalEntry(txnId, expiredAccountId, totalExpiredOnRelease)
-                }
-
-                for ((lotId, used, deltaRev) in consumptions) {
-                    jdbc
-                        .sql(
-                            """
-                            INSERT INTO lot_consumption (txn_id, lot_id, feature, amount, revenue_minor, occurred_at)
-                            VALUES (:txnId, :lotId, :feature, :amount, :revenueMinor, now())
-                            """.trimIndent(),
-                        ).param("txnId", txnId)
-                        .param("lotId", lotId)
-                        .param("feature", res.feature)
-                        .param("amount", used)
-                        .param("revenueMinor", deltaRev)
-                        .update()
-                }
-            }
-
-            jdbc
-                .sql(
-                    """
-                    UPDATE reservation
-                       SET status = 'COMMITTED', committed = :committed, request_id = :reqId
-                     WHERE id = :id
-                    """.trimIndent(),
-                ).param("committed", commitAmt)
-                .param("reqId", cmd.requestId)
-                .param("id", cmd.reservationId)
-                .update()
-
-            CommitResult(
-                txnId = commitTxnId,
-                committedAmount = LedgerAmount(commitAmt),
-                releasedAmount = LedgerAmount(releaseAmt),
-                recognizedMinor = totalRecognized,
-                walletBalance = LedgerAmount(newWalletBalance),
+            val (accounts, res) = lockHeldReservation(cmd.tenantId, cmd.reservationId)
+            commitLocked(
+                tenantId = cmd.tenantId,
+                accounts = accounts,
+                res = res,
+                quantityActual = cmd.quantityActual,
+                requestId = cmd.requestId,
             )
         }
 
     fun release(cmd: ReleaseCommand): ReleaseResult =
         readCommittedTx.execute {
-            val customerId =
-                jdbc
-                    .sql(
-                        "SELECT customer_id FROM reservation WHERE id = :id AND tenant_id = :tenantId",
-                    ).param("id", cmd.reservationId)
-                    .param("tenantId", cmd.tenantId)
-                    .query(String::class.java)
-                    .optional()
-                    .orElseThrow { ReservationNotFoundException(cmd.reservationId) }
+            val (accounts, res) = lockHeldReservation(cmd.tenantId, cmd.reservationId)
+            val holds = reservationRepo.findLotHolds(cmd.reservationId)
+            val lockedLots = lotRepo.lockLotsById(holds.map { it.lotId })
+            val releaseOutcome = releaseLotHolds(holds, lockedLots, res.amount)
 
-            val accounts =
-                ensureAndLockCustomerAccounts(
-                    tenantId = cmd.tenantId,
-                    customerId = customerId,
-                    lockHold = true,
-                    lockArrears = false,
-                )
-
-            val res =
-                jdbc
-                    .sql(
-                        """
-                        SELECT id, feature, quantity, unit_price, amount, status
-                          FROM reservation
-                         WHERE id = :id AND tenant_id = :tenantId
-                         FOR UPDATE
-                        """.trimIndent(),
-                    ).param("id", cmd.reservationId)
-                    .param("tenantId", cmd.tenantId)
-                    .query { rs, _ ->
-                        ReservationRow(
-                            id = rs.getObject("id", UUID::class.java),
-                            feature = rs.getString("feature"),
-                            quantity = rs.getLong("quantity"),
-                            unitPrice = rs.getLong("unit_price"),
-                            amount = rs.getLong("amount"),
-                            status = ReservationStatus.valueOf(rs.getString("status")),
-                        )
-                    }.single()
-
-            when (res.status) {
-                ReservationStatus.EXPIRED -> {
-                    throw ReservationExpiredException(cmd.reservationId)
-                }
-
-                ReservationStatus.COMMITTED, ReservationStatus.RELEASED -> {
-                    throw ReservationAlreadyFinalizedException(cmd.reservationId, res.status)
-                }
-
-                ReservationStatus.HELD -> {
-                    Unit
-                }
+            val newWalletBalance = Math.addExact(accounts.walletBalance, releaseOutcome.returnedToWallet)
+            if (res.amount > 0L) {
+                accountRepo.addBalance(accounts.requireHoldId(), -res.amount)
+            }
+            if (releaseOutcome.returnedToWallet > 0L) {
+                accountRepo.updateBalance(accounts.walletId, newWalletBalance)
             }
 
-            val holds =
-                jdbc
-                    .sql(
-                        """
-                        SELECT lot_id, hold_order, amount
-                          FROM lot_hold
-                         WHERE reservation_id = :resId
-                         ORDER BY hold_order ASC
-                        """.trimIndent(),
-                    ).param("resId", cmd.reservationId)
-                    .query { rs, _ ->
-                        LotHoldRow(
-                            lotId = rs.getObject("lot_id", UUID::class.java),
-                            holdOrder = rs.getInt("hold_order"),
-                            amount = rs.getLong("amount"),
-                        )
-                    }.list()
-
-            val lockedLots = lockLotsById(holds.map { it.lotId })
-
-            var toWallet = 0L
-            var toExpired = 0L
-            for (hold in holds) {
-                val lot = lockedLots.getValue(hold.lotId)
-                if (lot.isExpiredNow) {
-                    jdbc
-                        .sql("UPDATE ledger_lot SET held = held - :amt, expired = expired + :amt WHERE id = :id")
-                        .param("amt", hold.amount)
-                        .param("id", lot.id)
-                        .update()
-                    toExpired += hold.amount
+            val releaseTxnId =
+                if (res.amount > 0L) {
+                    recordReleaseJournal(cmd.tenantId, cmd.reservationId, accounts, res.amount, releaseOutcome)
                 } else {
-                    jdbc
-                        .sql("UPDATE ledger_lot SET held = held - :amt, available = available + :amt WHERE id = :id")
-                        .param("amt", hold.amount)
-                        .param("id", lot.id)
-                        .update()
-                    toWallet += hold.amount
+                    null
                 }
-            }
-
-            val newWalletBalance = accounts.walletBalance + toWallet
-            if (res.amount > 0L) {
-                jdbc
-                    .sql("UPDATE account SET balance = balance - :amt WHERE id = :holdId")
-                    .param("amt", res.amount)
-                    .param("holdId", accounts.holdId)
-                    .update()
-            }
-            if (toWallet > 0L) {
-                updateAccountBalance(accounts.walletId, newWalletBalance)
-            }
-
-            var releaseTxnId: UUID? = null
-            if (res.amount > 0L) {
-                val txnId =
-                    insertJournalTxn(
-                        tenantId = cmd.tenantId,
-                        type = TxnType.RELEASE,
-                        refId = cmd.reservationId.toString(),
-                    )
-                releaseTxnId = txnId
-                insertJournalEntry(txnId, accounts.holdId, -res.amount)
-                if (toWallet > 0L) {
-                    insertJournalEntry(txnId, accounts.walletId, toWallet)
-                }
-                if (toExpired > 0L) {
-                    val expiredAccountId = ensureSystemAccount(cmd.tenantId, AccountKind.EXPIRED, null)
-                    insertJournalEntry(txnId, expiredAccountId, toExpired)
-                }
-            }
 
             val targetStatus = if (cmd.markExpired) ReservationStatus.EXPIRED else ReservationStatus.RELEASED
-            jdbc
-                .sql(
-                    """
-                    UPDATE reservation
-                       SET status = :status, committed = 0
-                     WHERE id = :id
-                    """.trimIndent(),
-                ).param("status", targetStatus.name)
-                .param("id", cmd.reservationId)
-                .update()
+            reservationRepo.markFinalized(cmd.reservationId, targetStatus, committedAmount = 0L)
 
             ReleaseResult(
                 txnId = releaseTxnId,
-                returnedToWallet = LedgerAmount(toWallet),
-                expiredAmount = LedgerAmount(toExpired),
+                returnedToWallet = LedgerAmount(releaseOutcome.returnedToWallet),
+                expiredAmount = LedgerAmount(releaseOutcome.expiredAmount),
                 walletBalance = LedgerAmount(newWalletBalance),
             )
+        }
+
+    fun debit(cmd: DebitCommand): DebitResult =
+        readCommittedTx.execute {
+            val accounts =
+                accountRepo.ensureAndLockCustomerAccounts(
+                    tenantId = cmd.tenantId,
+                    customerId = cmd.customerId,
+                    lockHold = true,
+                    lockArrears = true,
+                )
+
+            reconcileOfflineReservation(cmd, accounts)?.let { return@execute it }
+
+            val expiredSum = expireOverdueLots(cmd.tenantId, cmd.customerId, accounts.walletId)
+            val currentWallet = Math.subtractExact(accounts.walletBalance, expiredSum)
+            val required = cmd.unitPrice * cmd.quantity
+            val currentArrears = accounts.requireArrearsBalance()
+
+            if (required.micros == 0L) {
+                return@execute DebitResult(
+                    txnId = null,
+                    debitedFromWallet = LedgerAmount.ZERO,
+                    addedToArrears = LedgerAmount.ZERO,
+                    recognizedMinor = 0L,
+                    walletBalance = LedgerAmount(currentWallet),
+                    arrearsBalance = LedgerAmount(currentArrears),
+                )
+            }
+
+            val fromWallet = minOf(currentWallet, required.micros)
+            val toArrears = Math.subtractExact(required.micros, fromWallet)
+            if (!cmd.offline && toArrears > 0L) {
+                throw InsufficientBalanceException(LedgerAmount(currentWallet), required)
+            }
+
+            val txnId = journalRepo.insertTxn(cmd.tenantId, TxnType.DEBIT, refId = cmd.requestId ?: cmd.originKey)
+            val consumedAccountId = accountRepo.ensureSystemAccount(cmd.tenantId, AccountKind.CONSUMED, cmd.feature)
+            journalRepo.insertEntry(txnId, consumedAccountId, required.micros)
+
+            val totalRecognized =
+                if (fromWallet > 0L) {
+                    consumeLotsForDebit(cmd, txnId, accounts.walletId, currentWallet, fromWallet)
+                } else {
+                    0L
+                }
+
+            val newArrears =
+                if (toArrears > 0L) {
+                    recordDebitArrears(cmd, txnId, accounts, toArrears)
+                } else {
+                    currentArrears
+                }
+
+            DebitResult(
+                txnId = txnId,
+                debitedFromWallet = LedgerAmount(fromWallet),
+                addedToArrears = LedgerAmount(toArrears),
+                recognizedMinor = totalRecognized,
+                walletBalance = LedgerAmount(Math.subtractExact(currentWallet, fromWallet)),
+                arrearsBalance = LedgerAmount(newArrears),
+            )
+        }
+
+    fun refund(cmd: RefundCommand): RefundResult =
+        readCommittedTx.execute {
+            val customerId =
+                lotRepo.findCustomerId(cmd.tenantId, cmd.lotId)
+                    ?: throw LotNotFoundException(cmd.lotId)
+
+            val accounts =
+                accountRepo.ensureAndLockCustomerAccounts(
+                    tenantId = cmd.tenantId,
+                    customerId = customerId,
+                    lockHold = false,
+                    lockArrears = false,
+                )
+            val expiredSum = expireOverdueLots(cmd.tenantId, customerId, accounts.walletId)
+            val currentWallet = Math.subtractExact(accounts.walletBalance, expiredSum)
+            val lot = lotRepo.lockForRefund(cmd.tenantId, cmd.lotId)
+
+            val maxRefundableMinor = lot.paidMinor - lot.recognizedMinor - lot.refundedMinor
+            if (cmd.refundedMinor > maxRefundableMinor) {
+                throw RefundExceedsPaidException(cmd.lotId, maxRefundableMinor, cmd.refundedMinor)
+            }
+
+            val issuedAccountId = accountRepo.ensureSystemAccount(cmd.tenantId, AccountKind.ISSUED)
+            val txnId =
+                journalRepo.insertTxn(
+                    tenantId = cmd.tenantId,
+                    type = TxnType.REFUND,
+                    refId = cmd.lotId.toString(),
+                    actor = cmd.actor,
+                    reason = cmd.reason,
+                )
+
+            val newWalletBalance =
+                when (cmd.source) {
+                    RefundSource.AVAILABLE -> {
+                        applyRefundFromAvailable(cmd, lot, accounts.walletId, currentWallet, issuedAccountId, txnId)
+                    }
+
+                    RefundSource.EXPIRED -> {
+                        applyRefundFromExpired(cmd, lot, currentWallet, issuedAccountId, txnId)
+                    }
+                }
+
+            RefundResult(
+                txnId = txnId,
+                lotId = cmd.lotId,
+                refundedAmount = cmd.amount,
+                refundedMinor = cmd.refundedMinor,
+                walletBalance = LedgerAmount(newWalletBalance),
+            )
+        }
+
+    fun adjust(cmd: AdjustCommand): AdjustResult =
+        readCommittedTx.execute {
+            val isPositive = cmd.delta.micros > 0L
+            val accounts =
+                accountRepo.ensureAndLockCustomerAccounts(
+                    tenantId = cmd.tenantId,
+                    customerId = cmd.customerId,
+                    lockHold = false,
+                    lockArrears = isPositive,
+                )
+            val issuedAccountId = accountRepo.ensureSystemAccount(cmd.tenantId, AccountKind.ISSUED)
+
+            if (isPositive) {
+                adjustPositive(cmd, accounts, issuedAccountId)
+            } else {
+                adjustNegative(cmd, accounts, issuedAccountId)
+            }
+        }
+
+    fun expireCustomerOverdueLots(
+        tenantId: UUID,
+        customerId: String,
+    ): LedgerAmount =
+        readCommittedTx.execute {
+            val accounts =
+                accountRepo.ensureAndLockCustomerAccounts(
+                    tenantId = tenantId,
+                    customerId = customerId,
+                    lockHold = false,
+                    lockArrears = false,
+                )
+            LedgerAmount(expireOverdueLots(tenantId, customerId, accounts.walletId))
         }
 
     fun getBalance(
         tenantId: UUID,
         customerId: String,
     ): BalanceSnapshot {
-        val balances =
-            jdbc
-                .sql(
-                    """
-                    SELECT kind, balance
-                      FROM account
-                     WHERE tenant_id = :tenantId AND owner_ref = :customerId
-                       AND kind IN ('WALLET', 'HOLD', 'ARREARS')
-                    """.trimIndent(),
-                ).param("tenantId", tenantId)
-                .param("customerId", customerId)
-                .query { rs, _ -> AccountKind.valueOf(rs.getString("kind")) to rs.getLong("balance") }
-                .list()
-                .toMap()
-
-        val lots =
-            jdbc
-                .sql(
-                    """
-                    SELECT id, tenant_id, customer_id, granted, available, held, consumed, expired, refunded,
-                           paid_minor, recognized_minor, refunded_minor, expires_at, source_type, source_ref
-                      FROM ledger_lot
-                     WHERE tenant_id = :tenantId AND customer_id = :customerId
-                       AND (available > 0 OR held > 0)
-                     ORDER BY expires_at NULLS LAST, id ASC
-                    """.trimIndent(),
-                ).param("tenantId", tenantId)
-                .param("customerId", customerId)
-                .query { rs, _ ->
-                    LedgerLot(
-                        id = rs.getObject("id", UUID::class.java),
-                        tenantId = rs.getObject("tenant_id", UUID::class.java),
-                        customerId = rs.getString("customer_id"),
-                        granted = LedgerAmount(rs.getLong("granted")),
-                        available = LedgerAmount(rs.getLong("available")),
-                        held = LedgerAmount(rs.getLong("held")),
-                        consumed = LedgerAmount(rs.getLong("consumed")),
-                        expired = LedgerAmount(rs.getLong("expired")),
-                        refunded = LedgerAmount(rs.getLong("refunded")),
-                        paidMinor = rs.getLong("paid_minor"),
-                        recognizedMinor = rs.getLong("recognized_minor"),
-                        refundedMinor = rs.getLong("refunded_minor"),
-                        expiresAt = rs.getTimestamp("expires_at")?.toInstant(),
-                        sourceType = LotSourceType.valueOf(rs.getString("source_type")),
-                        sourceRef = rs.getString("source_ref"),
-                    )
-                }.list()
-
+        val balances = accountRepo.getCustomerBalances(tenantId, customerId)
+        val lots = lotRepo.findActiveOrHeldLots(tenantId, customerId)
         return BalanceSnapshot(
             customerId = customerId,
             wallet = LedgerAmount(balances[AccountKind.WALLET] ?: 0L),
@@ -770,264 +353,516 @@ class LedgerEngine(
         )
     }
 
+    private fun lockHeldReservation(
+        tenantId: UUID,
+        reservationId: UUID,
+    ): Pair<LockedCustomerAccounts, ReservationRow> {
+        val customerId =
+            reservationRepo.findCustomerId(tenantId, reservationId)
+                ?: throw ReservationNotFoundException(reservationId)
+
+        val accounts =
+            accountRepo.ensureAndLockCustomerAccounts(
+                tenantId = tenantId,
+                customerId = customerId,
+                lockHold = true,
+                lockArrears = false,
+            )
+        val res = reservationRepo.lockForUpdate(tenantId, reservationId)
+        when (res.status) {
+            ReservationStatus.EXPIRED -> {
+                throw ReservationExpiredException(reservationId)
+            }
+
+            ReservationStatus.COMMITTED, ReservationStatus.RELEASED -> {
+                throw ReservationAlreadyFinalizedException(reservationId, res.status)
+            }
+
+            ReservationStatus.HELD -> {
+                return accounts to res
+            }
+        }
+    }
+
+    private fun holdLotsFifo(
+        tenantId: UUID,
+        customerId: String,
+        reservationId: UUID,
+        requiredMicros: Long,
+    ) {
+        var remaining = requiredMicros
+        var holdOrder = 1
+        for (lot in lotRepo.lockActiveLotsFifo(tenantId, customerId)) {
+            if (remaining <= 0L) break
+            val take = minOf(remaining, lot.available)
+            lotRepo.holdFromLot(lot.id, take)
+            reservationRepo.insertLotHold(reservationId, lot.id, holdOrder++, take)
+            remaining -= take
+        }
+        check(remaining == 0L) { "$LOT_INVARIANT_BROKEN_PREFIX$remaining micros" }
+    }
+
+    private fun commitLocked(
+        tenantId: UUID,
+        accounts: LockedCustomerAccounts,
+        res: ReservationRow,
+        quantityActual: Long?,
+        requestId: String?,
+    ): CommitResult {
+        val qtyActual = quantityActual ?: res.quantity
+        if (qtyActual < 0L || qtyActual > res.quantity) {
+            throw ExceedsReservedQuantityException(res.quantity, qtyActual)
+        }
+
+        val commitAmt = Math.multiplyExact(qtyActual, res.unitPrice)
+        val releaseAmt = Math.subtractExact(res.amount, commitAmt)
+        val holds = reservationRepo.findLotHolds(res.id)
+        val lockedLots = lotRepo.lockLotsById(holds.map { it.lotId })
+
+        // Release excess in reverse hold_order (latest-expiring lot first)
+        val releaseOutcome = releaseLotHolds(holds.asReversed(), lockedLots, releaseAmt)
+        val consumptions = consumeRemainingHolds(holds, lockedLots, releaseOutcome.releasedByLot)
+        val totalRecognized = consumptions.sumOf { it.revenueMinor }
+
+        val newWalletBalance = Math.addExact(accounts.walletBalance, releaseOutcome.returnedToWallet)
+        if (res.amount > 0L) {
+            accountRepo.addBalance(accounts.requireHoldId(), -res.amount)
+        }
+        if (releaseOutcome.returnedToWallet > 0L) {
+            accountRepo.updateBalance(accounts.walletId, newWalletBalance)
+        }
+
+        val commitTxnId =
+            if (res.amount > 0L) {
+                recordCommitJournal(tenantId, res, accounts, commitAmt, releaseOutcome, consumptions)
+            } else {
+                null
+            }
+
+        reservationRepo.markFinalized(res.id, ReservationStatus.COMMITTED, commitAmt, requestId)
+
+        return CommitResult(
+            txnId = commitTxnId,
+            committedAmount = LedgerAmount(commitAmt),
+            releasedAmount = LedgerAmount(releaseAmt),
+            recognizedMinor = totalRecognized,
+            walletBalance = LedgerAmount(newWalletBalance),
+        )
+    }
+
+    private fun releaseLotHolds(
+        orderedHolds: List<LotHoldRow>,
+        lockedLots: Map<UUID, LockedLotRow>,
+        releaseLimit: Long,
+    ): HoldReleaseOutcome {
+        val releasedByLot = mutableMapOf<UUID, Long>()
+        var remaining = releaseLimit
+        var toWallet = 0L
+        var toExpired = 0L
+
+        for (hold in orderedHolds) {
+            if (remaining <= 0L) break
+            val rel = minOf(remaining, hold.amount)
+            releasedByLot[hold.lotId] = rel
+            remaining -= rel
+
+            val lot = lockedLots.getValue(hold.lotId)
+            if (lot.isExpiredNow) {
+                lotRepo.releaseHeldToExpired(lot.id, rel)
+                toExpired = Math.addExact(toExpired, rel)
+            } else {
+                lotRepo.releaseHeldToAvailable(lot.id, rel)
+                toWallet = Math.addExact(toWallet, rel)
+            }
+        }
+        return HoldReleaseOutcome(releasedByLot, toWallet, toExpired)
+    }
+
+    private fun consumeRemainingHolds(
+        holds: List<LotHoldRow>,
+        lockedLots: Map<UUID, LockedLotRow>,
+        releasedByLot: Map<UUID, Long>,
+    ): List<ConsumedLotSlice> {
+        val slices = mutableListOf<ConsumedLotSlice>()
+        for (hold in holds) {
+            val used = hold.amount - (releasedByLot[hold.lotId] ?: 0L)
+            if (used <= 0L) continue
+
+            val lot = lockedLots.getValue(hold.lotId)
+            val newConsumed = Math.addExact(lot.consumed, used)
+            val (newRec, deltaRev) =
+                RevenueRecognition.incrementalRecognizedMinor(
+                    paidMinor = lot.paidMinor,
+                    previousRecognizedMinor = lot.recognizedMinor,
+                    newConsumedMicros = newConsumed,
+                    grantedMicros = lot.granted,
+                )
+            lotRepo.consumeFromHeld(lot.id, used, newConsumed, newRec)
+            slices += ConsumedLotSlice(lot.id, used, deltaRev)
+        }
+        return slices
+    }
+
+    private fun recordCommitJournal(
+        tenantId: UUID,
+        res: ReservationRow,
+        accounts: LockedCustomerAccounts,
+        commitAmt: Long,
+        releaseOutcome: HoldReleaseOutcome,
+        consumptions: List<ConsumedLotSlice>,
+    ): UUID {
+        val txnId = journalRepo.insertTxn(tenantId, TxnType.COMMIT, refId = res.id.toString())
+        journalRepo.insertEntry(txnId, accounts.requireHoldId(), -res.amount)
+        if (commitAmt > 0L) {
+            val consumedAccountId = accountRepo.ensureSystemAccount(tenantId, AccountKind.CONSUMED, res.feature)
+            journalRepo.insertEntry(txnId, consumedAccountId, commitAmt)
+        }
+        if (releaseOutcome.returnedToWallet > 0L) {
+            journalRepo.insertEntry(txnId, accounts.walletId, releaseOutcome.returnedToWallet)
+        }
+        if (releaseOutcome.expiredAmount > 0L) {
+            val expiredAccountId = accountRepo.ensureSystemAccount(tenantId, AccountKind.EXPIRED)
+            journalRepo.insertEntry(txnId, expiredAccountId, releaseOutcome.expiredAmount)
+        }
+        for (slice in consumptions) {
+            lotRepo.insertConsumption(
+                LotConsumptionInsert(txnId, slice.lotId, res.feature, slice.usedMicros, slice.revenueMinor),
+            )
+        }
+        return txnId
+    }
+
+    private fun recordReleaseJournal(
+        tenantId: UUID,
+        reservationId: UUID,
+        accounts: LockedCustomerAccounts,
+        reservedAmount: Long,
+        releaseOutcome: HoldReleaseOutcome,
+    ): UUID {
+        val txnId = journalRepo.insertTxn(tenantId, TxnType.RELEASE, refId = reservationId.toString())
+        journalRepo.insertEntry(txnId, accounts.requireHoldId(), -reservedAmount)
+        if (releaseOutcome.returnedToWallet > 0L) {
+            journalRepo.insertEntry(txnId, accounts.walletId, releaseOutcome.returnedToWallet)
+        }
+        if (releaseOutcome.expiredAmount > 0L) {
+            val expiredAccountId = accountRepo.ensureSystemAccount(tenantId, AccountKind.EXPIRED)
+            journalRepo.insertEntry(txnId, expiredAccountId, releaseOutcome.expiredAmount)
+        }
+        return txnId
+    }
+
+    private fun reconcileOfflineReservation(
+        cmd: DebitCommand,
+        accounts: LockedCustomerAccounts,
+    ): DebitResult? {
+        if (!cmd.offline || cmd.originKey == null) return null
+        val existingRes = reservationRepo.lockByOriginKey(cmd.tenantId, cmd.customerId, cmd.originKey) ?: return null
+        return when (existingRes.status) {
+            ReservationStatus.HELD -> {
+                val committed = commitLocked(cmd.tenantId, accounts, existingRes, cmd.quantity, cmd.requestId)
+                DebitResult(
+                    txnId = committed.txnId,
+                    debitedFromWallet = committed.committedAmount,
+                    addedToArrears = LedgerAmount.ZERO,
+                    recognizedMinor = committed.recognizedMinor,
+                    walletBalance = committed.walletBalance,
+                    arrearsBalance = LedgerAmount(accounts.requireArrearsBalance()),
+                    reconciledReservationId = existingRes.id,
+                )
+            }
+
+            ReservationStatus.COMMITTED -> {
+                DebitResult(
+                    txnId = null,
+                    debitedFromWallet = LedgerAmount.ZERO,
+                    addedToArrears = LedgerAmount.ZERO,
+                    recognizedMinor = 0L,
+                    walletBalance = LedgerAmount(accounts.walletBalance),
+                    arrearsBalance = LedgerAmount(accounts.requireArrearsBalance()),
+                    reconciledReservationId = existingRes.id,
+                )
+            }
+
+            ReservationStatus.RELEASED, ReservationStatus.EXPIRED -> {
+                null
+            }
+        }
+    }
+
+    private fun consumeLotsForDebit(
+        cmd: DebitCommand,
+        txnId: UUID,
+        walletId: Long,
+        currentWallet: Long,
+        fromWallet: Long,
+    ): Long {
+        var remaining = fromWallet
+        var totalRecognized = 0L
+
+        for (lot in lotRepo.lockActiveLotsFifo(cmd.tenantId, cmd.customerId)) {
+            if (remaining <= 0L) break
+            val take = minOf(remaining, lot.available)
+            val newConsumed = Math.addExact(lot.consumed, take)
+            val (newRec, deltaRev) =
+                RevenueRecognition.incrementalRecognizedMinor(
+                    paidMinor = lot.paidMinor,
+                    previousRecognizedMinor = lot.recognizedMinor,
+                    newConsumedMicros = newConsumed,
+                    grantedMicros = lot.granted,
+                )
+            lotRepo.consumeFromAvailable(lot.id, take, newConsumed, newRec)
+            lotRepo.insertConsumption(
+                LotConsumptionInsert(txnId, lot.id, cmd.feature, take, deltaRev, cmd.occurredAt),
+            )
+            totalRecognized = Math.addExact(totalRecognized, deltaRev)
+            remaining -= take
+        }
+
+        check(remaining == 0L) { "$LOT_INVARIANT_BROKEN_PREFIX$remaining micros" }
+        accountRepo.updateBalance(walletId, Math.subtractExact(currentWallet, fromWallet))
+        journalRepo.insertEntry(txnId, walletId, -fromWallet)
+        return totalRecognized
+    }
+
+    private fun recordDebitArrears(
+        cmd: DebitCommand,
+        txnId: UUID,
+        accounts: LockedCustomerAccounts,
+        toArrears: Long,
+    ): Long {
+        val newArrears = Math.subtractExact(accounts.requireArrearsBalance(), toArrears)
+        val arrearsId = accounts.requireArrearsId()
+        accountRepo.updateBalance(arrearsId, newArrears)
+        journalRepo.insertEntry(txnId, arrearsId, -toArrears)
+        lotRepo.insertArrearsItem(txnId, cmd.tenantId, cmd.customerId, cmd.feature, toArrears, cmd.occurredAt)
+        return newArrears
+    }
+
+    private fun applyRefundFromAvailable(
+        cmd: RefundCommand,
+        lot: RefundLotRow,
+        walletId: Long,
+        currentWallet: Long,
+        issuedAccountId: Long,
+        txnId: UUID,
+    ): Long {
+        if (cmd.amount.micros > lot.available) {
+            throw InsufficientLotUnitsException(cmd.lotId, RefundSource.AVAILABLE, LedgerAmount(lot.available), cmd.amount)
+        }
+        lotRepo.applyAvailableRefund(lot.id, cmd.amount.micros, cmd.refundedMinor)
+        val newWallet = Math.subtractExact(currentWallet, cmd.amount.micros)
+        accountRepo.updateBalance(walletId, newWallet)
+        journalRepo.insertEntry(txnId, walletId, -cmd.amount.micros)
+        journalRepo.insertEntry(txnId, issuedAccountId, cmd.amount.micros)
+        return newWallet
+    }
+
+    private fun applyRefundFromExpired(
+        cmd: RefundCommand,
+        lot: RefundLotRow,
+        currentWallet: Long,
+        issuedAccountId: Long,
+        txnId: UUID,
+    ): Long {
+        if (lot.refundWindowClosed) {
+            throw RefundWindowExpiredException(cmd.lotId)
+        }
+        if (cmd.amount.micros > lot.expired) {
+            throw InsufficientLotUnitsException(cmd.lotId, RefundSource.EXPIRED, LedgerAmount(lot.expired), cmd.amount)
+        }
+        lotRepo.applyExpiredRefund(lot.id, cmd.amount.micros, cmd.refundedMinor)
+        val expiredAccountId = accountRepo.ensureSystemAccount(cmd.tenantId, AccountKind.EXPIRED)
+        journalRepo.insertEntry(txnId, expiredAccountId, -cmd.amount.micros)
+        journalRepo.insertEntry(txnId, issuedAccountId, cmd.amount.micros)
+        return currentWallet
+    }
+
+    private fun adjustPositive(
+        cmd: AdjustCommand,
+        accounts: LockedCustomerAccounts,
+        issuedAccountId: Long,
+    ): AdjustResult {
+        val amt = cmd.delta.micros
+        val txnId = journalRepo.insertTxn(cmd.tenantId, TxnType.ADJUST, actor = cmd.actor, reason = cmd.reason)
+        journalRepo.insertEntry(txnId, issuedAccountId, -amt)
+        journalRepo.insertEntry(txnId, accounts.walletId, amt)
+
+        val lotId =
+            lotRepo.insertLot(
+                LotInsertSpec(
+                    tenantId = cmd.tenantId,
+                    customerId = cmd.customerId,
+                    grantedMicros = amt,
+                    paidMinor = cmd.paidMinor,
+                    expiresAt = cmd.expiresAt,
+                    sourceType = LotSourceType.ADJUST,
+                    sourceRef = cmd.reason,
+                ),
+            )
+        val walletAfterAdd = Math.addExact(accounts.walletBalance, amt)
+        accountRepo.updateBalance(accounts.walletId, walletAfterAdd)
+
+        val settlement =
+            settleArrearsFromLot(
+                SettlementContext(
+                    tenantId = cmd.tenantId,
+                    customerId = cmd.customerId,
+                    accounts = accounts,
+                    walletBalance = walletAfterAdd,
+                    lotId = lotId,
+                    lotGrantedMicros = amt,
+                    lotPaidMinor = cmd.paidMinor,
+                ),
+            )
+
+        return AdjustResult(
+            txnId = txnId,
+            createdLotId = lotId,
+            settledArrears = LedgerAmount(settlement.settledMicros),
+            walletBalance = LedgerAmount(settlement.walletBalance),
+            arrearsBalance = LedgerAmount(settlement.arrearsBalance),
+        )
+    }
+
+    private fun adjustNegative(
+        cmd: AdjustCommand,
+        accounts: LockedCustomerAccounts,
+        issuedAccountId: Long,
+    ): AdjustResult {
+        val mag = Math.negateExact(cmd.delta.micros)
+        val expiredSum = expireOverdueLots(cmd.tenantId, cmd.customerId, accounts.walletId)
+        val currentWallet = Math.subtractExact(accounts.walletBalance, expiredSum)
+        if (currentWallet < mag) {
+            throw InsufficientBalanceException(LedgerAmount(currentWallet), LedgerAmount(mag))
+        }
+
+        var remaining = mag
+        for (lot in lotRepo.lockActiveLotsFifo(cmd.tenantId, cmd.customerId)) {
+            if (remaining <= 0L) break
+            val take = minOf(remaining, lot.available)
+            lotRepo.deductAvailableAsRefunded(lot.id, take)
+            remaining -= take
+        }
+        check(remaining == 0L) { "$LOT_INVARIANT_BROKEN_PREFIX$remaining micros" }
+
+        val newWallet = Math.subtractExact(currentWallet, mag)
+        accountRepo.updateBalance(accounts.walletId, newWallet)
+        val txnId = journalRepo.insertTxn(cmd.tenantId, TxnType.ADJUST, actor = cmd.actor, reason = cmd.reason)
+        journalRepo.insertEntry(txnId, accounts.walletId, -mag)
+        journalRepo.insertEntry(txnId, issuedAccountId, mag)
+
+        val currentArrears = accounts.arrearsBalance ?: 0L
+        return AdjustResult(
+            txnId = txnId,
+            createdLotId = null,
+            settledArrears = LedgerAmount.ZERO,
+            walletBalance = LedgerAmount(newWallet),
+            arrearsBalance = LedgerAmount(currentArrears),
+        )
+    }
+
+    private fun settleArrearsFromLot(ctx: SettlementContext): ArrearsSettlement {
+        var currentWallet = ctx.walletBalance
+        var arrearsBalance = ctx.accounts.requireArrearsBalance()
+        if (arrearsBalance >= 0L) {
+            return ArrearsSettlement(0L, currentWallet, arrearsBalance)
+        }
+
+        val arrearsId = ctx.accounts.requireArrearsId()
+        var lotAvailable = ctx.lotGrantedMicros
+        var lotConsumed = 0L
+        var lotRecognized = 0L
+        var totalSettled = 0L
+
+        for (item in lotRepo.lockUnsettledArrears(ctx.tenantId, ctx.customerId)) {
+            if (lotAvailable <= 0L) break
+            val pay = minOf(lotAvailable, item.amount - item.settled)
+            lotRepo.incrementArrearsSettled(item.txnId, pay)
+
+            lotAvailable -= pay
+            lotConsumed = Math.addExact(lotConsumed, pay)
+            val (newRec, deltaRev) =
+                RevenueRecognition.incrementalRecognizedMinor(
+                    paidMinor = ctx.lotPaidMinor,
+                    previousRecognizedMinor = lotRecognized,
+                    newConsumedMicros = lotConsumed,
+                    grantedMicros = ctx.lotGrantedMicros,
+                )
+            lotRecognized = newRec
+
+            val settleTxnId = journalRepo.insertTxn(ctx.tenantId, TxnType.SETTLE, refId = item.txnId.toString())
+            journalRepo.insertEntry(settleTxnId, ctx.accounts.walletId, -pay)
+            journalRepo.insertEntry(settleTxnId, arrearsId, pay)
+            lotRepo.insertConsumption(
+                LotConsumptionInsert(settleTxnId, ctx.lotId, item.feature, pay, deltaRev, item.occurredAt),
+            )
+
+            currentWallet = Math.subtractExact(currentWallet, pay)
+            arrearsBalance = Math.addExact(arrearsBalance, pay)
+            totalSettled = Math.addExact(totalSettled, pay)
+        }
+
+        if (totalSettled > 0L) {
+            lotRepo.updateAfterSettlement(ctx.lotId, lotAvailable, lotConsumed, lotRecognized)
+            accountRepo.updateBalance(ctx.accounts.walletId, currentWallet)
+            accountRepo.updateBalance(arrearsId, arrearsBalance)
+        }
+
+        return ArrearsSettlement(totalSettled, currentWallet, arrearsBalance)
+    }
+
     private fun expireOverdueLots(
         tenantId: UUID,
         customerId: String,
         walletId: Long,
     ): Long {
-        val overdue =
-            jdbc
-                .sql(
-                    """
-                    SELECT id, available
-                      FROM ledger_lot
-                     WHERE tenant_id = :tenantId
-                       AND customer_id = :customerId
-                       AND available > 0
-                       AND expires_at <= now()
-                     ORDER BY id ASC
-                     FOR UPDATE
-                    """.trimIndent(),
-                ).param("tenantId", tenantId)
-                .param("customerId", customerId)
-                .query { rs, _ -> rs.getObject("id", UUID::class.java) to rs.getLong("available") }
-                .list()
-
+        val overdue = lotRepo.lockOverdueLots(tenantId, customerId)
         if (overdue.isEmpty()) return 0L
 
         var totalExpired = 0L
         for ((lotId, avail) in overdue) {
-            jdbc
-                .sql("UPDATE ledger_lot SET expired = expired + available, available = 0 WHERE id = :id")
-                .param("id", lotId)
-                .update()
-            totalExpired += avail
+            lotRepo.markLotExpired(lotId)
+            totalExpired = Math.addExact(totalExpired, avail)
         }
 
-        jdbc
-            .sql("UPDATE account SET balance = balance - :amt WHERE id = :walletId")
-            .param("amt", totalExpired)
-            .param("walletId", walletId)
-            .update()
-
-        val expiredAccountId = ensureSystemAccount(tenantId, AccountKind.EXPIRED, null)
-        val txnId = insertJournalTxn(tenantId = tenantId, type = TxnType.EXPIRE, refId = customerId)
-        insertJournalEntry(txnId, walletId, -totalExpired)
-        insertJournalEntry(txnId, expiredAccountId, totalExpired)
+        accountRepo.addBalance(walletId, -totalExpired)
+        val expiredAccountId = accountRepo.ensureSystemAccount(tenantId, AccountKind.EXPIRED)
+        val txnId = journalRepo.insertTxn(tenantId, TxnType.EXPIRE, refId = customerId)
+        journalRepo.insertEntry(txnId, walletId, -totalExpired)
+        journalRepo.insertEntry(txnId, expiredAccountId, totalExpired)
         return totalExpired
     }
 
-    private fun ensureAndLockCustomerAccounts(
-        tenantId: UUID,
-        customerId: String,
-        lockHold: Boolean,
-        lockArrears: Boolean,
-    ): LockedCustomerAccounts {
-        for (kind in listOf(AccountKind.WALLET, AccountKind.HOLD, AccountKind.ARREARS)) {
-            jdbc
-                .sql(
-                    """
-                    INSERT INTO account (tenant_id, kind, owner_ref, balance)
-                    VALUES (:tenantId, :kind, :ownerRef, 0)
-                    ON CONFLICT (tenant_id, kind, owner_ref) DO NOTHING
-                    """.trimIndent(),
-                ).param("tenantId", tenantId)
-                .param("kind", kind.name)
-                .param("ownerRef", customerId)
-                .update()
-        }
+    private data class HoldReleaseOutcome(
+        val releasedByLot: Map<UUID, Long>,
+        val returnedToWallet: Long,
+        val expiredAmount: Long,
+    )
 
-        val (walletId, walletBal) = lockCustomerAccount(tenantId, AccountKind.WALLET, customerId)
-        val (holdId, holdBal) =
-            if (lockHold) {
-                lockCustomerAccount(tenantId, AccountKind.HOLD, customerId)
-            } else {
-                -1L to 0L
-            }
-        val (arrearsId, arrearsBal) =
-            if (lockArrears) {
-                lockCustomerAccount(tenantId, AccountKind.ARREARS, customerId)
-            } else {
-                -1L to 0L
-            }
-        return LockedCustomerAccounts(walletId, walletBal, holdId, holdBal, arrearsId, arrearsBal)
-    }
+    private data class ConsumedLotSlice(
+        val lotId: UUID,
+        val usedMicros: Long,
+        val revenueMinor: Long,
+    )
 
-    private fun lockCustomerAccount(
-        tenantId: UUID,
-        kind: AccountKind,
-        customerId: String,
-    ): Pair<Long, Long> =
-        jdbc
-            .sql(
-                """
-                SELECT id, balance
-                  FROM account
-                 WHERE tenant_id = :tenantId AND kind = :kind AND owner_ref = :ownerRef
-                 FOR UPDATE
-                """.trimIndent(),
-            ).param("tenantId", tenantId)
-            .param("kind", kind.name)
-            .param("ownerRef", customerId)
-            .query { rs, _ -> rs.getLong("id") to rs.getLong("balance") }
-            .single()
-
-    private fun ensureSystemAccount(
-        tenantId: UUID,
-        kind: AccountKind,
-        ownerRef: String?,
-    ): Long {
-        jdbc
-            .sql(
-                """
-                INSERT INTO account (tenant_id, kind, owner_ref, balance)
-                VALUES (:tenantId, :kind, :ownerRef, NULL)
-                ON CONFLICT (tenant_id, kind, owner_ref) DO NOTHING
-                """.trimIndent(),
-            ).param("tenantId", tenantId)
-            .param("kind", kind.name)
-            .param("ownerRef", ownerRef)
-            .update()
-
-        return if (ownerRef == null) {
-            jdbc
-                .sql(
-                    "SELECT id FROM account WHERE tenant_id = :tenantId AND kind = :kind AND owner_ref IS NULL",
-                ).param("tenantId", tenantId)
-                .param("kind", kind.name)
-                .query(Long::class.java)
-                .single()
-        } else {
-            jdbc
-                .sql(
-                    "SELECT id FROM account WHERE tenant_id = :tenantId AND kind = :kind AND owner_ref = :ownerRef",
-                ).param("tenantId", tenantId)
-                .param("kind", kind.name)
-                .param("ownerRef", ownerRef)
-                .query(Long::class.java)
-                .single()
-        }
-    }
-
-    private fun lockLotsById(lotIds: List<UUID>): Map<UUID, LockedLotRow> {
-        if (lotIds.isEmpty()) return emptyMap()
-        val distinctIds = lotIds.distinct()
-        return jdbc
-            .sql(
-                """
-                SELECT id, granted, consumed, paid_minor, recognized_minor,
-                       (expires_at IS NOT NULL AND expires_at <= now()) AS is_expired_now
-                  FROM ledger_lot
-                 WHERE id IN (:ids)
-                 ORDER BY id ASC
-                 FOR UPDATE
-                """.trimIndent(),
-            ).param("ids", distinctIds)
-            .query { rs, _ ->
-                LockedLotRow(
-                    id = rs.getObject("id", UUID::class.java),
-                    granted = rs.getLong("granted"),
-                    consumed = rs.getLong("consumed"),
-                    paidMinor = rs.getLong("paid_minor"),
-                    recognizedMinor = rs.getLong("recognized_minor"),
-                    isExpiredNow = rs.getBoolean("is_expired_now"),
-                )
-            }.list()
-            .associateBy { it.id }
-    }
-
-    private fun updateAccountBalance(
-        accountId: Long,
-        newBalance: Long,
-    ) {
-        jdbc
-            .sql("UPDATE account SET balance = :balance WHERE id = :id")
-            .param("balance", newBalance)
-            .param("id", accountId)
-            .update()
-    }
-
-    private fun insertJournalTxn(
-        tenantId: UUID,
-        type: TxnType,
-        refId: String? = null,
-        actor: String? = null,
-        reason: String? = null,
-    ): UUID {
-        val txnId = UuidV7.generate()
-        jdbc
-            .sql(
-                """
-                INSERT INTO journal_txn (id, tenant_id, type, ref_id, actor, reason)
-                VALUES (:id, :tenantId, :type, :refId, :actor, :reason)
-                """.trimIndent(),
-            ).param("id", txnId)
-            .param("tenantId", tenantId)
-            .param("type", type.name)
-            .param("refId", refId)
-            .param("actor", actor)
-            .param("reason", reason)
-            .update()
-        return txnId
-    }
-
-    private fun insertJournalEntry(
-        txnId: UUID,
-        accountId: Long,
-        amount: Long,
-    ) {
-        jdbc
-            .sql(
-                """
-                INSERT INTO journal_entry (txn_id, account_id, amount)
-                VALUES (:txnId, :accountId, :amount)
-                """.trimIndent(),
-            ).param("txnId", txnId)
-            .param("accountId", accountId)
-            .param("amount", amount)
-            .update()
-    }
-
-    private fun escapeJson(value: String): String = value.replace("\\", "\\\\").replace("\"", "\\\"")
-
-    private data class LockedCustomerAccounts(
-        val walletId: Long,
+    private data class SettlementContext(
+        val tenantId: UUID,
+        val customerId: String,
+        val accounts: LockedCustomerAccounts,
         val walletBalance: Long,
-        val holdId: Long,
-        val holdBalance: Long,
-        val arrearsId: Long,
+        val lotId: UUID,
+        val lotGrantedMicros: Long,
+        val lotPaidMinor: Long,
+    )
+
+    private data class ArrearsSettlement(
+        val settledMicros: Long,
+        val walletBalance: Long,
         val arrearsBalance: Long,
     )
 
-    private data class ArrearsRow(
-        val txnId: UUID,
-        val feature: String,
-        val amount: Long,
-        val settled: Long,
-        val occurredAt: Instant,
-    )
-
-    private data class ReservationRow(
-        val id: UUID,
-        val feature: String,
-        val quantity: Long,
-        val unitPrice: Long,
-        val amount: Long,
-        val status: ReservationStatus,
-    )
-
-    private data class LotHoldRow(
-        val lotId: UUID,
-        val holdOrder: Int,
-        val amount: Long,
-    )
-
-    private data class LockedLotRow(
-        val id: UUID,
-        val granted: Long,
-        val consumed: Long,
-        val paidMinor: Long,
-        val recognizedMinor: Long,
-        val isExpiredNow: Boolean,
-    )
+    companion object {
+        private const val LOT_INVARIANT_BROKEN_PREFIX =
+            "Ledger invariant broken: wallet had sufficient balance but active lots lacked "
+    }
 }

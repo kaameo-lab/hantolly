@@ -36,3 +36,24 @@ class PriceNotFoundException(
 class IdempotencyConflictException(
     val key: String,
 ) : LedgerException("Idempotency key '$key' was already used with a different request")
+
+class LotNotFoundException(
+    val lotId: UUID,
+) : LedgerException("Lot not found: $lotId")
+
+class RefundExceedsPaidException(
+    val lotId: UUID,
+    val maxRefundableMinor: Long,
+    val requestedMinor: Long,
+) : LedgerException("Refund $requestedMinor exceeds refundable balance $maxRefundableMinor for lot $lotId")
+
+class InsufficientLotUnitsException(
+    val lotId: UUID,
+    val source: RefundSource,
+    val available: LedgerAmount,
+    val requested: LedgerAmount,
+) : LedgerException("Lot $lotId ($source) has ${available.micros} units, less than requested ${requested.micros}")
+
+class RefundWindowExpiredException(
+    val lotId: UUID,
+) : LedgerException("Post-expiry refund window (5 years) has closed for lot $lotId")
