@@ -5,7 +5,9 @@ package com.hantolly.model
  * Never uses floating-point arithmetic.
  */
 @JvmInline
-value class CreditAmount(val micros: Long) : Comparable<CreditAmount> {
+value class CreditAmount(
+    val micros: Long,
+) : Comparable<CreditAmount> {
     init {
         require(micros >= 0) { "CreditAmount must be non-negative: $micros" }
     }
