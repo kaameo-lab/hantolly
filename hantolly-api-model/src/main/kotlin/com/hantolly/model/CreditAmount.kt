@@ -1,8 +1,8 @@
 package com.hantolly.model
 
 /**
- * Exact 1/1000-unit credit amount encoded as a decimal string on the wire (e.g. "10", "0.125").
- * Never uses floating-point arithmetic.
+ * Exact 1/1,000,000-unit (micro) credit amount encoded as a decimal string on the wire
+ * (e.g. "10", "0.125", "0.000001"). Never uses floating-point arithmetic.
  */
 @JvmInline
 value class CreditAmount(
@@ -18,18 +18,19 @@ value class CreditAmount(
         val whole = micros / SCALE
         val frac = micros % SCALE
         if (frac == 0L) return whole.toString()
-        val padded = frac.toString().padStart(3, '0').trimEnd('0')
+        val padded = frac.toString().padStart(FRACTION_DIGITS, '0').trimEnd('0')
         return "$whole.$padded"
     }
 
     companion object {
-        const val SCALE: Long = 1_000L
+        const val SCALE: Long = 1_000_000L
+        private const val FRACTION_DIGITS: Int = 6
         val ZERO: CreditAmount = CreditAmount(0L)
-        private val VALID_PATTERN = Regex("^(0|[1-9][0-9]{0,11})(\\.[0-9]{1,3})?$")
+        private val VALID_PATTERN = Regex("^(0|[1-9][0-9]{0,11})(\\.[0-9]{1,6})?$")
 
         fun parse(raw: String): CreditAmount {
             require(VALID_PATTERN.matches(raw)) {
-                "Invalid credit amount format: '$raw'. Expected non-negative decimal with up to 3 fractional digits."
+                "Invalid credit amount format: '$raw'. Expected non-negative decimal with up to $FRACTION_DIGITS fractional digits."
             }
             val dotIdx = raw.indexOf('.')
             if (dotIdx < 0) {
@@ -37,7 +38,7 @@ value class CreditAmount(
                 return CreditAmount(Math.multiplyExact(whole, SCALE))
             }
             val whole = raw.substring(0, dotIdx).toLong()
-            val fracPart = raw.substring(dotIdx + 1).padEnd(3, '0').toLong()
+            val fracPart = raw.substring(dotIdx + 1).padEnd(FRACTION_DIGITS, '0').toLong()
             return CreditAmount(Math.addExact(Math.multiplyExact(whole, SCALE), fracPart))
         }
     }
