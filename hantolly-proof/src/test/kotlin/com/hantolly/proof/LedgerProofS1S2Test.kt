@@ -45,10 +45,11 @@ class LedgerProofS1S2Test {
     companion object {
         @Container
         @JvmStatic
-        val postgres: PostgreSQLContainer = PostgreSQLContainer("postgres:16-alpine")
-            .withDatabaseName("hantolly_proof")
-            .withUsername("hantolly")
-            .withPassword("hantolly")
+        val postgres: PostgreSQLContainer =
+            PostgreSQLContainer("postgres:16-alpine")
+                .withDatabaseName("hantolly_proof")
+                .withUsername("hantolly")
+                .withPassword("hantolly")
     }
 
     private lateinit var dataSource: HikariDataSource
@@ -61,15 +62,17 @@ class LedgerProofS1S2Test {
 
     @BeforeAll
     fun setUp() {
-        val cfg = HikariConfig().apply {
-            jdbcUrl = postgres.jdbcUrl
-            username = postgres.username
-            password = postgres.password
-            maximumPoolSize = 32
-        }
+        val cfg =
+            HikariConfig().apply {
+                jdbcUrl = postgres.jdbcUrl
+                username = postgres.username
+                password = postgres.password
+                maximumPoolSize = 32
+            }
         dataSource = HikariDataSource(cfg)
 
-        Flyway.configure()
+        Flyway
+            .configure()
             .dataSource(dataSource)
             .locations("classpath:db/migration")
             .load()
@@ -105,12 +108,13 @@ class LedgerProofS1S2Test {
                 sourceRef = "sub_s1",
             ),
         )
-        val price = priceBook.upsert(
-            tenantId = tenantId,
-            feature = "doc.summary",
-            unitPrice = LedgerAmount(5_000L), // 5 credits per unit; quantity=2 => 10 credits per reservation
-            effectiveFrom = Instant.now().minus(1, ChronoUnit.HOURS),
-        )
+        val price =
+            priceBook.upsert(
+                tenantId = tenantId,
+                feature = "doc.summary",
+                unitPrice = LedgerAmount(5_000L), // 5 credits per unit; quantity=2 => 10 credits per reservation
+                effectiveFrom = Instant.now().minus(1, ChronoUnit.HOURS),
+            )
 
         val ready = CountDownLatch(totalRequests)
         val start = CountDownLatch(1)
@@ -119,31 +123,33 @@ class LedgerProofS1S2Test {
         val unexpected = AtomicInteger(0)
 
         Executors.newVirtualThreadPerTaskExecutor().use { pool ->
-            val futures = (1..totalRequests).map { idx ->
-                pool.submit {
-                    ready.countDown()
-                    start.await()
-                    try {
-                        val res = ledger.reserve(
-                            ReserveCommand(
-                                tenantId = tenantId,
-                                customerId = customerId,
-                                feature = "doc.summary",
-                                idemKey = "s1_req_$idx",
-                                quantity = 2L,
-                                unitPrice = price.unitPrice,
-                                priceFrom = price.effectiveFrom,
-                            ),
-                        )
-                        synchronized(succeeded) { succeeded += res.reservationId }
-                    } catch (_: InsufficientBalanceException) {
-                        insufficient.incrementAndGet()
-                    } catch (e: Throwable) {
-                        unexpected.incrementAndGet()
-                        throw e
+            val futures =
+                (1..totalRequests).map { idx ->
+                    pool.submit {
+                        ready.countDown()
+                        start.await()
+                        try {
+                            val res =
+                                ledger.reserve(
+                                    ReserveCommand(
+                                        tenantId = tenantId,
+                                        customerId = customerId,
+                                        feature = "doc.summary",
+                                        idemKey = "s1_req_$idx",
+                                        quantity = 2L,
+                                        unitPrice = price.unitPrice,
+                                        priceFrom = price.effectiveFrom,
+                                    ),
+                                )
+                            synchronized(succeeded) { succeeded += res.reservationId }
+                        } catch (_: InsufficientBalanceException) {
+                            insufficient.incrementAndGet()
+                        } catch (e: Throwable) {
+                            unexpected.incrementAndGet()
+                            throw e
+                        }
                     }
                 }
-            }
             ready.await()
             start.countDown()
             futures.forEach { it.get() }
@@ -192,12 +198,13 @@ class LedgerProofS1S2Test {
                 sourceRef = "topup_s2",
             ),
         )
-        val price = priceBook.upsert(
-            tenantId = tenantId,
-            feature = "img.gen",
-            unitPrice = LedgerAmount(10_000L),
-            effectiveFrom = Instant.now().minus(1, ChronoUnit.HOURS),
-        )
+        val price =
+            priceBook.upsert(
+                tenantId = tenantId,
+                feature = "img.gen",
+                unitPrice = LedgerAmount(10_000L),
+                effectiveFrom = Instant.now().minus(1, ChronoUnit.HOURS),
+            )
 
         Executors.newVirtualThreadPerTaskExecutor().use { pool ->
             for (i in 1..uniqueRequests) {
@@ -208,38 +215,41 @@ class LedgerProofS1S2Test {
                 // 5 concurrent identical requests at the exact same instant
                 val barrier = CountDownLatch(5)
                 val go = CountDownLatch(1)
-                val concurrentResults = (1..5).map {
-                    pool.submit(
-                        Callable {
-                            barrier.countDown()
-                            go.await()
-                            idempotency.execute(tenantId, idemKey, "POST:/v1/reservations", hash) {
-                                val res = ledger.reserve(
-                                    ReserveCommand(
-                                        tenantId = tenantId,
-                                        customerId = customerId,
-                                        feature = "img.gen",
-                                        idemKey = idemKey,
-                                        quantity = 1L,
-                                        unitPrice = price.unitPrice,
-                                        priceFrom = price.effectiveFrom,
-                                    ),
-                                )
-                                IdempotentResponse(201, """{"reservation_id":"${res.reservationId}"}""")
-                            }
-                        },
-                    )
-                }
+                val concurrentResults =
+                    (1..5).map {
+                        pool.submit(
+                            Callable {
+                                barrier.countDown()
+                                go.await()
+                                idempotency.execute(tenantId, idemKey, "POST:/v1/reservations", hash) {
+                                    val res =
+                                        ledger.reserve(
+                                            ReserveCommand(
+                                                tenantId = tenantId,
+                                                customerId = customerId,
+                                                feature = "img.gen",
+                                                idemKey = idemKey,
+                                                quantity = 1L,
+                                                unitPrice = price.unitPrice,
+                                                priceFrom = price.effectiveFrom,
+                                            ),
+                                        )
+                                    IdempotentResponse(201, """{"reservation_id":"${res.reservationId}"}""")
+                                }
+                            },
+                        )
+                    }
                 barrier.await()
                 go.countDown()
                 val firstWave = concurrentResults.map { it.get() }
 
                 // 5 sequential replays
-                val secondWave = (1..5).map {
-                    idempotency.execute(tenantId, idemKey, "POST:/v1/reservations", hash) {
-                        error("Replay must never re-execute action")
+                val secondWave =
+                    (1..5).map {
+                        idempotency.execute(tenantId, idemKey, "POST:/v1/reservations", hash) {
+                            error("Replay must never re-execute action")
+                        }
                     }
-                }
 
                 val allTen = firstWave + secondWave
                 assertEquals(1, allTen.count { !it.replayed }, "Key $idemKey must execute exactly once")
@@ -288,26 +298,30 @@ class LedgerProofS1S2Test {
                 sourceType = LotSourceType.TOPUP,
             ),
         )
-        val afterGrantExec = idempotency.execute(tenantId, retryKey, "POST:/v1/reservations", retryHash) {
-            val res = ledger.reserve(
-                ReserveCommand(
-                    tenantId = tenantId,
-                    customerId = customerId,
-                    feature = "img.gen",
-                    idemKey = retryKey,
-                    quantity = 1L,
-                    unitPrice = price.unitPrice,
-                    priceFrom = price.effectiveFrom,
-                ),
-            )
-            IdempotentResponse(201, """{"reservation_id":"${res.reservationId}"}""")
-        }
+        val afterGrantExec =
+            idempotency.execute(tenantId, retryKey, "POST:/v1/reservations", retryHash) {
+                val res =
+                    ledger.reserve(
+                        ReserveCommand(
+                            tenantId = tenantId,
+                            customerId = customerId,
+                            feature = "img.gen",
+                            idemKey = retryKey,
+                            quantity = 1L,
+                            unitPrice = price.unitPrice,
+                            priceFrom = price.effectiveFrom,
+                        ),
+                    )
+                IdempotentResponse(201, """{"reservation_id":"${res.reservationId}"}""")
+            }
         assertTrue(!afterGrantExec.replayed, "Key rolled back on 402 must execute cleanly after top-up")
 
-        val reservationCount = jdbc.sql("SELECT COUNT(*) FROM reservation WHERE tenant_id = :t")
-            .param("t", tenantId)
-            .query(Long::class.java)
-            .single()
+        val reservationCount =
+            jdbc
+                .sql("SELECT COUNT(*) FROM reservation WHERE tenant_id = :t")
+                .param("t", tenantId)
+                .query(Long::class.java)
+                .single()
         assertEquals(uniqueRequests.toLong() + 1L, reservationCount)
         assertEquals(emptyList(), invariants.checkAll(), "All invariants must pass after S2 idempotency storm")
     }
@@ -318,38 +332,41 @@ class LedgerProofS1S2Test {
         val customerId = "user_fifo"
         val now = Instant.now()
 
-        val lotSoon = ledger.grant(
-            GrantCommand(
-                tenantId = tenantId,
-                customerId = customerId,
-                amount = LedgerAmount(6_000L), // 6 credits, expires sooner
-                paidMinor = 60L,
-                expiresAt = now.plus(1, ChronoUnit.HOURS),
-                sourceType = LotSourceType.SUBSCRIPTION,
-            ),
-        )
-        val lotLater = ledger.grant(
-            GrantCommand(
-                tenantId = tenantId,
-                customerId = customerId,
-                amount = LedgerAmount(10_000L), // 10 credits, expires later
-                paidMinor = 100L,
-                expiresAt = now.plus(30, ChronoUnit.DAYS),
-                sourceType = LotSourceType.TOPUP,
-            ),
-        )
+        val lotSoon =
+            ledger.grant(
+                GrantCommand(
+                    tenantId = tenantId,
+                    customerId = customerId,
+                    amount = LedgerAmount(6_000L), // 6 credits, expires sooner
+                    paidMinor = 60L,
+                    expiresAt = now.plus(1, ChronoUnit.HOURS),
+                    sourceType = LotSourceType.SUBSCRIPTION,
+                ),
+            )
+        val lotLater =
+            ledger.grant(
+                GrantCommand(
+                    tenantId = tenantId,
+                    customerId = customerId,
+                    amount = LedgerAmount(10_000L), // 10 credits, expires later
+                    paidMinor = 100L,
+                    expiresAt = now.plus(30, ChronoUnit.DAYS),
+                    sourceType = LotSourceType.TOPUP,
+                ),
+            )
 
-        val res = ledger.reserve(
-            ReserveCommand(
-                tenantId = tenantId,
-                customerId = customerId,
-                feature = "doc.summary",
-                idemKey = "fifo_res_1",
-                quantity = 10L,
-                unitPrice = LedgerAmount(1_000L), // 1 credit per unit => holds 6 from lotSoon + 4 from lotLater
-                priceFrom = now.minus(1, ChronoUnit.MINUTES),
-            ),
-        )
+        val res =
+            ledger.reserve(
+                ReserveCommand(
+                    tenantId = tenantId,
+                    customerId = customerId,
+                    feature = "doc.summary",
+                    idemKey = "fifo_res_1",
+                    quantity = 10L,
+                    unitPrice = LedgerAmount(1_000L), // 1 credit per unit => holds 6 from lotSoon + 4 from lotLater
+                    priceFrom = now.minus(1, ChronoUnit.MINUTES),
+                ),
+            )
 
         val commit = ledger.commit(CommitCommand(tenantId, res.reservationId, quantityActual = 7L))
         assertEquals(LedgerAmount(7_000L), commit.committedAmount)
@@ -357,10 +374,18 @@ class LedgerProofS1S2Test {
         assertEquals(70L, commit.recognizedMinor)
 
         // All 6 from lotSoon must be consumed; 3 released credits must return to lotLater (leaving 9 available)
-        val lotSoonAvail = jdbc.sql("SELECT available FROM ledger_lot WHERE id = :id")
-            .param("id", lotSoon.lotId).query(Long::class.java).single()
-        val lotLaterAvail = jdbc.sql("SELECT available FROM ledger_lot WHERE id = :id")
-            .param("id", lotLater.lotId).query(Long::class.java).single()
+        val lotSoonAvail =
+            jdbc
+                .sql("SELECT available FROM ledger_lot WHERE id = :id")
+                .param("id", lotSoon.lotId)
+                .query(Long::class.java)
+                .single()
+        val lotLaterAvail =
+            jdbc
+                .sql("SELECT available FROM ledger_lot WHERE id = :id")
+                .param("id", lotLater.lotId)
+                .query(Long::class.java)
+                .single()
         assertEquals(0L, lotSoonAvail, "Soon-to-expire lot must be fully consumed first")
         assertEquals(9_000L, lotLaterAvail, "Released credits must return to latest-expiring lot")
 
@@ -395,42 +420,55 @@ class LedgerProofS1S2Test {
     @Test
     fun `database triggers enforce double-entry zero sum and journal immutability`() {
         val tenantId = UuidV7.generate()
-        val grant = ledger.grant(
-            GrantCommand(
-                tenantId = tenantId,
-                customerId = "user_trg",
-                amount = LedgerAmount(10_000L),
-                paidMinor = 100L,
-                sourceType = LotSourceType.TOPUP,
-            ),
-        )
+        val grant =
+            ledger.grant(
+                GrantCommand(
+                    tenantId = tenantId,
+                    customerId = "user_trg",
+                    amount = LedgerAmount(10_000L),
+                    paidMinor = 100L,
+                    sourceType = LotSourceType.TOPUP,
+                ),
+            )
 
         // Attempt to mutate journal_entry -> must be rejected by immutability trigger
         assertFailsWith<DataAccessException> {
-            jdbc.sql("UPDATE journal_entry SET amount = amount + 1 WHERE txn_id = :txnId")
+            jdbc
+                .sql("UPDATE journal_entry SET amount = amount + 1 WHERE txn_id = :txnId")
                 .param("txnId", grant.txnId)
                 .update()
         }
         assertFailsWith<DataAccessException> {
-            jdbc.sql("DELETE FROM journal_entry WHERE txn_id = :txnId")
+            jdbc
+                .sql("DELETE FROM journal_entry WHERE txn_id = :txnId")
                 .param("txnId", grant.txnId)
                 .update()
         }
 
         // Attempt to commit an unbalanced transaction -> must be rejected at COMMIT by deferred trigger
-        val walletId = jdbc.sql(
-            "SELECT id FROM account WHERE tenant_id = :t AND kind = 'WALLET' AND owner_ref = 'user_trg'",
-        ).param("t", tenantId).query(Long::class.java).single()
+        val walletId =
+            jdbc
+                .sql(
+                    "SELECT id FROM account WHERE tenant_id = :t AND kind = 'WALLET' AND owner_ref = 'user_trg'",
+                ).param("t", tenantId)
+                .query(Long::class.java)
+                .single()
 
         assertFailsWith<Exception> {
             TransactionTemplate(txManager).executeWithoutResult {
                 val badTxnId = UuidV7.generate()
-                jdbc.sql(
-                    "INSERT INTO journal_txn (id, tenant_id, type) VALUES (:id, :t, 'ADJUST')",
-                ).param("id", badTxnId).param("t", tenantId).update()
-                jdbc.sql(
-                    "INSERT INTO journal_entry (txn_id, account_id, amount) VALUES (:txn, :acc, 500)",
-                ).param("txn", badTxnId).param("acc", walletId).update()
+                jdbc
+                    .sql(
+                        "INSERT INTO journal_txn (id, tenant_id, type) VALUES (:id, :t, 'ADJUST')",
+                    ).param("id", badTxnId)
+                    .param("t", tenantId)
+                    .update()
+                jdbc
+                    .sql(
+                        "INSERT INTO journal_entry (txn_id, account_id, amount) VALUES (:txn, :acc, 500)",
+                    ).param("txn", badTxnId)
+                    .param("acc", walletId)
+                    .update()
             }
         }
         assertEquals(emptyList(), invariants.checkAll())
