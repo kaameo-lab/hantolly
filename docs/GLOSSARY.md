@@ -75,8 +75,20 @@ Reversal of unused (`available`) or post-expiry (`expired`) units from a specifi
 _Avoid_: Chargeback, Release, Reversal
 
 **Price Book**:
-A versioned schedule mapping each Feature to its fixed Ledger Unit price effective from a given timestamp.
+A versioned schedule (`effective_from`) assigning each Feature one of three Pricing Rules (`FIXED_PER_REQUEST`, `QUANTITY_X_UNIT`, or `MODEL_TOKEN_RATES`) evaluated in exact integer micro-units.
 _Avoid_: Tariff, Rate card, Plan
+
+**Model Price Book**:
+A tenant-managed, versioned catalog of LLM provider USD micro-dollar costs per 1,000,000 input, output, cache-read, and cache-write tokens.
+_Avoid_: Provider billing table, Token price list
+
+**Usage Event**:
+An idempotent, request-level metering record (keyed by `Idempotency-Key`, correlated by optional `request_id`) capturing rated credits, pinned price version, estimated revenue, and child LLM node calls.
+_Avoid_: Metric log, Telemetry event
+
+**Cost Source**:
+How a recorded LLM call's USD cost was determined: `REPORTED` (caller-supplied), `COMPUTED` (from the tenant's Model Price Book), or `UNPRICED` (no price available; recorded as zero without blocking credit rating).
+_Avoid_: Cost type, Price origin
 
 **Recognized Revenue**:
 The monetary value earned from a Lot's consumed units, computed via cumulative floor rounding so rounding drift never accumulates across partial consumptions.
