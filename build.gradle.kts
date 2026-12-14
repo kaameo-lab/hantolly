@@ -42,8 +42,8 @@ allprojects {
 }
 
 subprojects {
-    apply(plugin = kotlinJvmPluginId)
-    apply(plugin = depMgmtPluginId)
+    pluginManager.apply(kotlinJvmPluginId)
+    pluginManager.apply(depMgmtPluginId)
 
     val isSdkModule = name in apacheModules
     val targetVersion = if (isSdkModule) sdkJavaVersion else serverJavaVersion
