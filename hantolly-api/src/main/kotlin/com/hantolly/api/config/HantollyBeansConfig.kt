@@ -9,6 +9,7 @@ import com.hantolly.metering.MeteringService
 import com.hantolly.metering.ModelPriceBookRepository
 import com.hantolly.metering.PlanCustomerRepository
 import com.hantolly.metering.PricingRuleRepository
+import org.jooq.DSLContext
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
 import org.springframework.jdbc.core.simple.JdbcClient
@@ -21,25 +22,25 @@ class HantollyBeansConfig {
 
     @Bean
     fun idempotencyGuard(
-        jdbc: JdbcClient,
+        dsl: DSLContext,
         transactionManager: PlatformTransactionManager,
-    ): IdempotencyGuard = IdempotencyGuard(jdbc, transactionManager)
+    ): IdempotencyGuard = IdempotencyGuard(dsl, transactionManager)
 
     @Bean
-    fun pricingRuleRepository(jdbc: JdbcClient): PricingRuleRepository = PricingRuleRepository(jdbc)
+    fun pricingRuleRepository(dsl: DSLContext): PricingRuleRepository = PricingRuleRepository(dsl)
 
     @Bean
-    fun modelPriceBookRepository(jdbc: JdbcClient): ModelPriceBookRepository = ModelPriceBookRepository(jdbc)
+    fun modelPriceBookRepository(dsl: DSLContext): ModelPriceBookRepository = ModelPriceBookRepository(dsl)
 
     @Bean
-    fun planCustomerRepository(jdbc: JdbcClient): PlanCustomerRepository = PlanCustomerRepository(jdbc)
+    fun planCustomerRepository(dsl: DSLContext): PlanCustomerRepository = PlanCustomerRepository(dsl)
 
     @Bean
-    fun marginQueryRepository(jdbc: JdbcClient): MarginQueryRepository = MarginQueryRepository(jdbc)
+    fun marginQueryRepository(dsl: DSLContext): MarginQueryRepository = MarginQueryRepository(dsl)
 
     @Bean
     fun meteringService(
-        jdbc: JdbcClient,
+        dsl: DSLContext,
         transactionManager: PlatformTransactionManager,
         pricingRules: PricingRuleRepository,
         modelPrices: ModelPriceBookRepository,
@@ -48,7 +49,7 @@ class HantollyBeansConfig {
         idempotencyGuard: IdempotencyGuard,
     ): MeteringService =
         MeteringService(
-            jdbc = jdbc,
+            dsl = dsl,
             transactionManager = transactionManager,
             pricingRules = pricingRules,
             modelPrices = modelPrices,
