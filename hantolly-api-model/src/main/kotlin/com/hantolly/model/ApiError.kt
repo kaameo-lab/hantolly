@@ -20,7 +20,6 @@ enum class ErrorCode(
     RESERVATION_EXPIRED("reservation-expired", "Reservation Expired"),
     RESERVATION_ALREADY_FINALIZED("reservation-already-finalized", "Reservation Already Finalized"),
     REFUND_EXCEEDS_PAID("refund-exceeds-paid", "Refund Exceeds Paid Amount"),
-    EXCEEDS_RESERVED_QUANTITY("exceeds-reserved-quantity", "Exceeds Reserved Quantity"),
     ;
 
     fun problemTypeUri(): String = "$PROBLEM_TYPE_BASE/$slug"
