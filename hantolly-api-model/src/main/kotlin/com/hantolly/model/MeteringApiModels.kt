@@ -206,6 +206,12 @@ data class MarginRowResponse(
     val estRevenueMinor: Long?,
     val costUsd: String,
     val unpricedCalls: Long,
+    /** LLM cost in tenant-currency minor units at the Display Exchange Rate in effect for each request; null if any priced call has no rate. */
+    val costMinor: Long? = null,
+    /** estRevenueMinor - costMinor; null when either side is unknown. */
+    val marginMinor: Long? = null,
+    /** Priced LLM calls with no Display Exchange Rate in effect when they occurred. */
+    val unconvertedCalls: Long = 0,
 )
 
 data class MarginQueryResponse(
@@ -213,4 +219,17 @@ data class MarginQueryResponse(
     val from: OffsetDateTime,
     val to: OffsetDateTime,
     val rows: List<MarginRowResponse>,
+    /** Display Exchange Rates used for the range, oldest first. */
+    val displayExchangeRates: List<DisplayExchangeRateResponse> = emptyList(),
+)
+
+/** Tenant-set USD -> tenant-currency rate, in minor units per 1 USD, used only to display margin. */
+data class DisplayExchangeRateUpsertRequest(
+    val minorPerUsd: String,
+    val effectiveFrom: OffsetDateTime,
+)
+
+data class DisplayExchangeRateResponse(
+    val minorPerUsd: String,
+    val effectiveFrom: OffsetDateTime,
 )
