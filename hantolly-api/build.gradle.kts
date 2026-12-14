@@ -31,3 +31,8 @@ dependencies {
     testImplementation(libs.testcontainers.junit.jupiter)
     testImplementation(libs.testcontainers.postgresql)
 }
+
+// Run from the repo root like the IDE does, so Docker Compose support finds ./compose.yml in both cases.
+tasks.bootRun {
+    workingDir = rootProject.projectDir
+}
