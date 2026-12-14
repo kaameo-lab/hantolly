@@ -9,7 +9,7 @@ data class InvariantViolation(
 )
 
 /**
- * Executes ledger SQL invariants (I1-I6, I8a, I8b, I9, I10). Every query returning 0 rows means PASS.
+ * Executes ledger SQL invariants (I1-I6, I8a, I8b, I9, I10a-c). Every query returning 0 rows means PASS.
  */
 class InvariantChecker(
     private val jdbc: JdbcClient,
@@ -50,18 +50,27 @@ class InvariantChecker(
                   HAVING COUNT(*) > 1
                 ) v
                 """.trimIndent(),
+            // HOLD = units held from lots + Arrears held by open reservations under the shortfall limit
             "I5_LOT_MATCHES_ACCOUNT_SNAPSHOT" to
                 """
                 WITH lot_sum AS (
                   SELECT tenant_id, customer_id, SUM(available) AS avail, SUM(held) AS held
                     FROM ledger_lot
                    GROUP BY tenant_id, customer_id
+                ),
+                arrears_hold AS (
+                  SELECT tenant_id, customer_id, SUM(arrears_held) AS held
+                    FROM reservation
+                   WHERE status = 'HELD'
+                   GROUP BY tenant_id, customer_id
                 )
                 SELECT COUNT(*)
                   FROM account a
                   LEFT JOIN lot_sum l ON l.tenant_id = a.tenant_id AND l.customer_id = a.owner_ref
+                  LEFT JOIN arrears_hold h ON h.tenant_id = a.tenant_id AND h.customer_id = a.owner_ref
                  WHERE a.kind IN ('WALLET', 'HOLD')
-                   AND a.balance <> CASE WHEN a.kind = 'WALLET' THEN COALESCE(l.avail, 0) ELSE COALESCE(l.held, 0) END
+                   AND a.balance <> CASE WHEN a.kind = 'WALLET' THEN COALESCE(l.avail, 0)
+                                         ELSE COALESCE(l.held, 0) + COALESCE(h.held, 0) END
                 """.trimIndent(),
             "I6_LOT_REVENUE_AND_REFUND_BOUNDS" to
                 """
@@ -94,17 +103,47 @@ class InvariantChecker(
                   JOIN ledger_lot l ON l.id = c.lot_id
                  WHERE t.type = 'SETTLE' AND l.paid_minor = 0
                 """.trimIndent(),
-            "I10_ARREARS_ITEMS_MATCH_ACCOUNT" to
+            // The ARREARS account equals open Arrears items plus Arrears held by open reservations
+            "I10a_ARREARS_ITEMS_MATCH_ACCOUNT" to
                 """
                 WITH open_items AS (
                   SELECT tenant_id, customer_id, SUM(amount - settled) AS owed
                     FROM arrears_item
                    GROUP BY tenant_id, customer_id
+                ),
+                arrears_hold AS (
+                  SELECT tenant_id, customer_id, SUM(arrears_held) AS held
+                    FROM reservation
+                   WHERE status = 'HELD'
+                   GROUP BY tenant_id, customer_id
                 )
                 SELECT COUNT(*)
                   FROM account a
                   LEFT JOIN open_items o ON o.tenant_id = a.tenant_id AND o.customer_id = a.owner_ref
-                 WHERE a.kind = 'ARREARS' AND -a.balance <> COALESCE(o.owed, 0)
+                  LEFT JOIN arrears_hold h ON h.tenant_id = a.tenant_id AND h.customer_id = a.owner_ref
+                 WHERE a.kind = 'ARREARS' AND -a.balance <> COALESCE(o.owed, 0) + COALESCE(h.held, 0)
+                """.trimIndent(),
+            // Shortfall Arrears never take open non-outage Arrears above the limit in effect; overrun may (ADR-0008)
+            "I10b_SHORTFALL_WITHIN_LIMIT" to
+                """
+                SELECT COUNT(*) FROM arrears_item
+                 WHERE reason = 'SHORTFALL'
+                   AND (shortfall_limit IS NULL OR owed_before IS NULL OR owed_before + amount > shortfall_limit)
+                """.trimIndent(),
+            // One payment settles exactly once, and its POSTPAID lot is spent entirely on Arrears
+            "I10c_ONE_SETTLEMENT_PER_PAYMENT" to
+                """
+                SELECT COUNT(*) FROM (
+                  SELECT tenant_id, source_ref
+                    FROM ledger_lot
+                   WHERE source_type = 'POSTPAID'
+                   GROUP BY tenant_id, source_ref
+                  HAVING COUNT(*) > 1
+                  UNION ALL
+                  SELECT tenant_id, source_ref
+                    FROM ledger_lot
+                   WHERE source_type = 'POSTPAID' AND consumed <> granted
+                ) v
                 """.trimIndent(),
         )
 

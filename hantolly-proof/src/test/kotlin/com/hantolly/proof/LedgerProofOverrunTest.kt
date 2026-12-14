@@ -2,13 +2,19 @@ package com.hantolly.proof
 
 import com.hantolly.core.LedgerAmount
 import com.hantolly.core.UuidV7
+import com.hantolly.ledger.AdjustCommand
 import com.hantolly.ledger.CommitCommand
 import com.hantolly.ledger.DebitCommand
 import com.hantolly.ledger.GrantCommand
+import com.hantolly.ledger.InsufficientBalanceException
 import com.hantolly.ledger.LedgerEngine
 import com.hantolly.ledger.LotSourceType
+import com.hantolly.ledger.ManualSettlementCommand
 import com.hantolly.ledger.OverrunPolicy
+import com.hantolly.ledger.PaymentAlreadySettledException
+import com.hantolly.ledger.ReleaseCommand
 import com.hantolly.ledger.ReserveCommand
+import com.hantolly.ledger.SettlementExceedsArrearsException
 import com.zaxxer.hikari.HikariConfig
 import com.zaxxer.hikari.HikariDataSource
 import org.flywaydb.core.Flyway
@@ -24,6 +30,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer
 import java.time.Instant
 import java.util.UUID
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 
 /**
  * Proves the ADR-0008 ledger rules: Shortfall Policy limit, Overrun Policy, commits beyond the
@@ -180,6 +187,105 @@ class LedgerProofOverrunTest {
         assertEquals(LedgerAmount(8_000L), paid.walletBalance) // 3 promo + 4 period + 1 left of 6
         assertEquals(emptyList(), invariants.checkAll())
     }
+
+    @Test
+    fun `reserve holds arrears within the shortfall limit and releases unused arrears first`() {
+        val tenantId = UuidV7.generate()
+        val customerId = "user_reserve_limit"
+        grant(tenantId, customerId, units = 3, paidMinor = 30)
+
+        // 10 needed with 3 in the wallet: 7 held from Arrears under a limit of 20
+        val res = reserve(tenantId, customerId, units = 10, limit = 20)
+        assertEquals(LedgerAmount(7_000L), res.arrearsHeld)
+        assertEquals(LedgerAmount.ZERO, res.walletBalance)
+        assertEquals(LedgerAmount(-7_000L), res.arrearsBalance)
+        assertEquals(emptyList(), invariants.checkAll())
+
+        // Only 6 used: 3 from lots, 3 from held Arrears; the other 4 held Arrears are released
+        val commit = ledger.commit(CommitCommand(tenantId = tenantId, reservationId = res.reservationId, quantityActual = 6L))
+        assertEquals(LedgerAmount(6_000L), commit.committedAmount)
+        assertEquals(LedgerAmount(3_000L), commit.addedToArrears)
+        assertEquals(LedgerAmount(-3_000L), commit.arrearsBalance)
+        assertEquals(mapOf("SHORTFALL" to 3_000L), openArrearsByReason(tenantId, customerId))
+        assertEquals(emptyList(), invariants.checkAll())
+
+        // 3 already owed + 10 more needed > limit 5: new work is blocked
+        assertFailsWith<InsufficientBalanceException> { reserve(tenantId, customerId, units = 10, limit = 5) }
+
+        // A released reservation hands its held Arrears back
+        val held = reserve(tenantId, customerId, units = 5, limit = 20)
+        assertEquals(LedgerAmount(-8_000L), held.arrearsBalance)
+        ledger.release(ReleaseCommand(tenantId = tenantId, reservationId = held.reservationId))
+        assertEquals(LedgerAmount(-3_000L), ledger.getBalance(tenantId, customerId).arrears)
+        assertEquals(emptyList(), invariants.checkAll())
+    }
+
+    @Test
+    fun `manual settlement pays arrears once per payment and adjustments never do`() {
+        val tenantId = UuidV7.generate()
+        val customerId = "user_manual"
+        ledger.debit(debit(tenantId, customerId, units = 5, limit = 10))
+
+        // A paid manual adjustment adds units but leaves the debt alone
+        val adjusted =
+            ledger.adjust(
+                AdjustCommand(
+                    tenantId = tenantId,
+                    customerId = customerId,
+                    delta = LedgerAmount(2_000L),
+                    paidMinor = 20L,
+                    actor = "ops",
+                    reason = "goodwill",
+                ),
+            )
+        assertEquals(LedgerAmount(-5_000L), adjusted.arrearsBalance)
+
+        assertFailsWith<SettlementExceedsArrearsException> { settle(tenantId, customerId, units = 6, ref = "wire_too_much") }
+
+        val settled = settle(tenantId, customerId, units = 5, ref = "wire_001")
+        assertEquals(LedgerAmount(5_000L), settled.settledArrears)
+        assertEquals(LedgerAmount.ZERO, settled.arrearsBalance)
+        assertEquals(LedgerAmount(2_000L), ledger.getBalance(tenantId, customerId).wallet) // only the adjustment remains
+
+        // The same bank transfer cannot settle twice (I10c)
+        ledger.debit(debit(tenantId, customerId, units = 4, limit = 10))
+        assertFailsWith<PaymentAlreadySettledException> { settle(tenantId, customerId, units = 2, ref = "wire_001") }
+        assertEquals(emptyList(), invariants.checkAll())
+    }
+
+    private fun reserve(
+        tenantId: UUID,
+        customerId: String,
+        units: Long,
+        limit: Long,
+    ) = ledger.reserve(
+        ReserveCommand(
+            tenantId = tenantId,
+            customerId = customerId,
+            feature = "report.generate",
+            idemKey = "res_${UUID.randomUUID()}",
+            quantity = units,
+            unitPrice = LedgerAmount(1_000L),
+            priceFrom = Instant.now(),
+            shortfallLimit = LedgerAmount(limit * 1_000L),
+        ),
+    )
+
+    private fun settle(
+        tenantId: UUID,
+        customerId: String,
+        units: Long,
+        ref: String,
+    ) = ledger.settleManually(
+        ManualSettlementCommand(
+            tenantId = tenantId,
+            customerId = customerId,
+            amount = LedgerAmount(units * 1_000L),
+            paidMinor = units * 1_200L,
+            paymentRef = ref,
+            actor = "ops",
+        ),
+    )
 
     private fun grant(
         tenantId: UUID,

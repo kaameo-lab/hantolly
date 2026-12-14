@@ -520,11 +520,9 @@ class LedgerProofWeek2Test {
                     delta = LedgerAmount(20_000L),
                     actor = "ops_admin",
                     reason = "goodwill adjustment",
-                    settleArrearsFirst = true,
                 ),
             )
         assertNotNull(posAdj.createdLotId)
-        assertEquals(LedgerAmount.ZERO, posAdj.settledArrears)
         assertEquals(LedgerAmount(20_000L), posAdj.walletBalance)
         assertEquals(LedgerAmount(-5_000L), posAdj.arrearsBalance)
 
@@ -536,7 +534,6 @@ class LedgerProofWeek2Test {
                     delta = LedgerAmount(-4_000L),
                     actor = "ops_admin",
                     reason = "clawback adjustment",
-                    settleArrearsFirst = true,
                 ),
             )
         assertNull(negAdj.createdLotId)
