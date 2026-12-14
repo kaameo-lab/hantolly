@@ -1,8 +1,8 @@
 package com.hantolly.proof
 
-import com.hantolly.ledger.IdempotencyConflictException
-import com.hantolly.ledger.LedgerAmount
-import com.hantolly.ledger.UuidV7
+import com.hantolly.core.LedgerAmount
+import com.hantolly.core.UuidV7
+import com.hantolly.metering.IdempotencyConflictException
 import com.hantolly.metering.MeteringService
 import com.hantolly.metering.ModelPriceVersion
 import com.hantolly.metering.PlanConfig

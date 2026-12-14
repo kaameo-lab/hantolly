@@ -7,6 +7,7 @@ dependencyManagement {
 }
 
 dependencies {
+    implementation(project(":hantolly-core"))
     implementation(project(":hantolly-ledger"))
     implementation(project(":hantolly-metering"))
     implementation(project(":hantolly-sdk"))
