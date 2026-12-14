@@ -1,4 +1,4 @@
-package com.hantolly.ledger
+package com.hantolly.core
 
 import java.util.UUID
 import kotlin.test.Test

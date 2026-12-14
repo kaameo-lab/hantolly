@@ -1,8 +1,8 @@
-package com.hantolly.ledger
+package com.hantolly.core
 
 /**
- * Unit-agnostic ledger quantity scaled by 1,000,000 (1/1,000,000 unit, micros).
- * Keeps the ledger core reusable across credits, budgets, or currency units.
+ * Unit-agnostic quantity scaled by 1,000,000 (1/1,000,000 unit, micros), shared by metering and the ledger.
+ * Keeps both modules reusable across credits, budgets, or currency units.
  */
 @JvmInline
 value class LedgerAmount(
