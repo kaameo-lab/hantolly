@@ -13,6 +13,7 @@
 | 모듈 | 라이선스 | 역할 |
 | --- | --- | --- |
 | `hantolly-core` | AGPL-3.0 | 의존성 없는 공용 값 타입(`LedgerAmount` 백만분의 1 단위 수량, `UuidV7`) |
+| `hantolly-schema` | AGPL-3.0 | Flyway 마이그레이션과, PostgreSQL 컨테이너에 적용해 생성한 jOOQ 클래스 |
 | `hantolly-ledger` | AGPL-3.0 | 단위 중립 복식부기 원장, 로트 FIFO, 예약·확정·해제, 지연 만료, 환불, 미수 상환 |
 | `hantolly-metering` | AGPL-3.0 | 사용량 계측, `READ COMMITTED` 멱등 처리기, 가격 규칙 3종, 3단계 USD 원가 계산, 마진 조회. 원장에 의존하지 않는다 |
 | `hantolly-api` | AGPL-3.0 | Spring Boot 4 REST 서버, Flyway 마이그레이션, 만료·아웃박스 워커 |

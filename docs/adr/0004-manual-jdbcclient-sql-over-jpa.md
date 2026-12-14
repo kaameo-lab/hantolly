@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: superseded by ADR-0009
 ---
 
 # Manual SQL via Spring JdbcClient instead of JPA

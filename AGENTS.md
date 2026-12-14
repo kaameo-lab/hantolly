@@ -14,6 +14,7 @@
 ## Module & License Boundaries
 - Apache-2.0 modules (`hantolly-api-model`, `hantolly-sdk`) must never depend on AGPL-3.0 modules.
 - `hantolly-ledger` must remain unit-agnostic (no `credit`, `krw`, or `toss` domain terms) and free of Spring Web or JPA dependencies.
+- `hantolly-schema` owns the Flyway migrations (`src/main/resources/db/migration`) and the jOOQ classes generated from them (ADR-0009). Add schema changes there as a new migration; never edit generated code, and expect Docker to be needed to compile it.
 - `hantolly-core` holds only framework-free value types shared by several modules; it must not depend on other modules or Spring.
 - `hantolly-metering` must never depend on `hantolly-ledger` (the ledger is an optional module, ADR-0006). Put types both need in `hantolly-core`.
 - License metadata is declared centrally in `REUSE.toml` (no per-file SPDX header comments needed). Keep `REUSE.toml` updated when adding new Apache-2.0 modules.

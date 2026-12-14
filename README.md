@@ -13,6 +13,7 @@ English | [한국어](README.ko.md)
 | Module | License | Responsibility |
 | --- | --- | --- |
 | `hantolly-core` | AGPL-3.0 | Dependency-free shared value types (`LedgerAmount` micro-unit quantity, `UuidV7`) |
+| `hantolly-schema` | AGPL-3.0 | Flyway migrations and jOOQ classes generated from them in a PostgreSQL container |
 | `hantolly-ledger` | AGPL-3.0 | Unit-agnostic double-entry ledger, FIFO lots, reserve/commit/release, lazy expiry, refunds, arrears settlement |
 | `hantolly-metering` | AGPL-3.0 | Usage metering, `READ COMMITTED` idempotency guard, 3 pricing rules, 3-tier USD cost, margin queries. Never depends on the ledger |
 | `hantolly-api` | AGPL-3.0 | Spring Boot 4 REST server, Flyway schema, expiry & outbox workers |
