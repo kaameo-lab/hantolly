@@ -11,7 +11,7 @@ Hantolly centers its core workflow on **Metering → Pricing Rules → LLM Cost 
 - **Require the credit ledger and pre-flight reservations on every endpoint**: Rejected as the sole entry path because teams that already operate a balance store or want zero critical-path runtime coupling hesitate to put an external service in front of every LLM call.
 - **Keep `hantolly-metering` layered on top of `hantolly-ledger`** (the original Phase 1 plan, where metering was an idempotency and price-book layer for the ledger): Rejected because tenants with their own balance store would still carry the ledger module, and other products reusing metering as a library (e.g., Purser) could not take it alone.
 - **Merge `hantolly-ledger`, `hantolly-metering`, and `hantolly-api` into one Gradle module with package boundaries**: Rejected because the ledger and metering are reused as standalone libraries (Purser, the private `hantolly-cloud` modules), and module boundaries are enforced by the compiler rather than by convention.
-- **Track LLM provider cost in KRW via mandatory daily FX rates**: Rejected for Phase 1 because provider billing is natively USD; storing USD micro-dollars (`cost_usd_micro`) avoids operational failures when FX snapshots are missing.
+- **Track LLM provider cost in KRW via mandatory daily FX rates**: Rejected for Phase 1 because provider billing is natively USD; storing USD micro-dollars (`cost_usd_micro`) avoids operational failures when FX snapshots are missing. Margin in the Tenant's currency uses a display-time rate instead (ADR-0007).
 
 ## Consequences
 

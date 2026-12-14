@@ -68,8 +68,12 @@ _Avoid_: Recognized Revenue, Billed amount
 A Tenant-reported record of what a request actually earned, sent by Tenants that keep their own balance store to correct Estimated Revenue.
 _Avoid_: Payment, Invoice line
 
+**Display Exchange Rate**:
+A Tenant-set, versioned USD-to-Tenant-currency rate used only to show LLM Cost and Margin in the Tenant's currency; recorded LLM Cost stays in USD.
+_Avoid_: FX snapshot, Conversion rate, Settlement rate
+
 **Margin**:
-Revenue set against LLM Cost for a group of requests (by Feature, Customer, Plan, Node, or tag); revenue is in the Tenant's currency and LLM Cost in USD, so the two are shown side by side, not netted.
+Revenue minus LLM Cost for a group of requests (by Feature, Customer, Plan, Node, or tag), shown in the Tenant's currency by converting LLM Cost at the Display Exchange Rate in effect when each request occurred.
 _Avoid_: Profit, Markup
 
 ### Ledger Module: Accounts & Policies
@@ -91,15 +95,27 @@ Units temporarily reserved from a Customer's Wallet while an in-flight operation
 _Avoid_: Lock, Pending balance
 
 **Arrears**:
-Usage a Customer consumed beyond their Wallet (during a Hantolly outage, or as allowed by their Shortfall Policy) and still owes until settled by their Settlement Method.
+Usage a Customer consumed beyond their Wallet—during a Hantolly outage, as allowed by their Shortfall Policy, or as an Overrun kept by their Overrun Policy—and still owes until settled by their Settlement Method.
 _Avoid_: Negative balance, Debt, Overdraft, Overage
 
 **Shortfall Policy**:
-What happens when a Customer's Wallet cannot cover usage: block it, or allow it into Arrears up to a limit.
+Whether new work may start when a Customer's Wallet cannot cover it: block it, or allow it into Arrears up to a limit.
 _Avoid_: Overdraft setting, Credit limit
 
+**Overrun**:
+Usage from work that had already started and turned out larger than what the Customer's Wallet and allowed Arrears could cover.
+_Avoid_: Overage, Excess, Overspend
+
+**Overrun Policy**:
+What happens to an Overrun: write it off as Uncollected Usage, or keep it as Arrears so the work can finish and the Customer pays later.
+_Avoid_: Grace setting, Overage policy
+
+**Uncollected Usage**:
+An Overrun written off by the Overrun Policy; it never becomes Arrears, so the Tenant absorbs its LLM Cost.
+_Avoid_: Bad debt, Loss, Arrears
+
 **Settlement Method**:
-How a Customer's Arrears get paid: offset from the next Grant, charged after the billing period closes, or settled manually by the Tenant.
+How a Customer's Arrears get paid: offset from the next paid Grant, charged after the billing period closes, or settled manually by the Tenant.
 _Avoid_: Payment method, Collection
 
 **Journal Transaction**:
@@ -113,7 +129,7 @@ A single granted batch of units carrying its own paid value, optional expiration
 _Avoid_: Bucket, Credit pack, Grant record
 
 **Grant**:
-The issuance of a new Lot into a Customer's Wallet from Issued, automatically settling any existing Arrears in FIFO order.
+The issuance of a new Lot into a Customer's Wallet from Issued; when the Customer's Settlement Method is next-Grant offset and the Lot was paid for, it first settles existing Arrears in FIFO order (free Lots such as promotions never settle Arrears).
 _Avoid_: Top-up, Mint, Deposit
 
 **Reservation**:
@@ -121,7 +137,7 @@ A time-bounded Hold against one or more Lots priced at the Feature's active Pric
 _Avoid_: Pre-auth, Quota lock
 
 **Commit**:
-Finalization of a Reservation for the actual quantity used (up to the reserved quantity), recognizing Lot revenue and releasing any unused remainder from the latest-expiring Lots first.
+Finalization of a Reservation for the actual quantity used, recognizing Lot revenue and releasing any unused remainder from the latest-expiring Lots first; usage beyond the reservation comes from the Wallet, then follows the Shortfall Policy, and any Overrun follows the Overrun Policy.
 _Avoid_: Capture, Finalize, Charge
 
 **Release**:
@@ -129,7 +145,7 @@ Cancellation or expiration of an unfinalized Reservation, returning held units t
 _Avoid_: Void, Unlock, Refund
 
 **Debit**:
-Direct unit consumption without a prior Reservation, also used to reconcile offline failover usage and record Arrears when the Wallet is insufficient.
+Direct unit consumption without a prior Reservation, also used to reconcile offline failover usage; any part the Wallet cannot cover follows the Shortfall Policy, then the Overrun Policy.
 _Avoid_: Deduction, Spend
 
 **Refund**:
