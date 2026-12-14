@@ -14,3 +14,9 @@ spring:
   flyway:
     enabled: true
     locations: classpath:db/migration
+  # Used only when spring-boot-docker-compose is on the classpath (bootRun / IDE run, not the packaged jar).
+  # The app runs from hantolly-api/, so the compose file is one level up.
+  docker:
+    compose:
+      file: ../compose.yml
+      lifecycle-management: start-only

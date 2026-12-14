@@ -19,6 +19,11 @@ dependencies {
 
     runtimeOnly(libs.postgresql)
 
+    // Local runs only (never packaged): bootRun starts ../compose.yml's Postgres and wires the datasource to it,
+    // and DevTools restarts the app when classes change.
+    developmentOnly(libs.spring.boot.docker.compose)
+    developmentOnly(libs.spring.boot.devtools)
+
     testImplementation(libs.spring.boot.starter.webmvc.test)
     testImplementation(libs.spring.boot.starter.jdbc.test)
     testImplementation(libs.spring.boot.starter.flyway.test)
