@@ -13,10 +13,11 @@ data class GrantCommand(
     val sourceType: LotSourceType,
     val sourceRef: String? = null,
     /**
-     * Whether the customer's settlement method is next-grant offset. Even then, only a paid lot
+     * Whether the customer's settlement method is next-grant offset. Required so a caller cannot get
+     * offsetting by omission. Even then, only a paid lot
      * ([paidMinor] > 0) settles Arrears; free lots such as promotions never do (ADR-0008).
      */
-    val settleArrearsFirst: Boolean = true,
+    val settleArrearsFirst: Boolean,
 ) {
     init {
         require(amount.micros > 0) { "Grant amount must be positive" }
@@ -165,7 +166,7 @@ data class AdjustCommand(
     val actor: String,
     val reason: String,
     /** Same rule as [GrantCommand.settleArrearsFirst]: only a paid positive adjustment settles Arrears. */
-    val settleArrearsFirst: Boolean = true,
+    val settleArrearsFirst: Boolean,
 ) {
     init {
         require(delta.micros != 0L) { "Adjustment delta must be non-zero" }
