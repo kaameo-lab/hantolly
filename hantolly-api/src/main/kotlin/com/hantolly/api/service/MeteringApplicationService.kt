@@ -178,7 +178,7 @@ class MeteringApplicationService(
         memberId: String?,
     ): MarginQueryResponse {
         val groupBy = MarginGroupBy.parse(group)
-        val rows =
+        val report =
             metering.queryMargin(
                 MarginQuery(
                     tenantId = tenantId,
@@ -194,7 +194,8 @@ class MeteringApplicationService(
             groupBy = groupBy.label,
             from = from,
             to = to,
-            rows = rows.map { it.toResponse() },
+            rows = report.rows.map { it.toResponse() },
+            displayExchangeRates = report.displayExchangeRates.map { it.toResponse() },
         )
     }
 }

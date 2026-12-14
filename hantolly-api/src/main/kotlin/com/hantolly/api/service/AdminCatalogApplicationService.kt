@@ -10,6 +10,8 @@ import com.hantolly.metering.PricingRuleVersion
 import com.hantolly.metering.TokenCreditRate
 import com.hantolly.metering.UsdMicros
 import com.hantolly.model.CreditAmount
+import com.hantolly.model.DisplayExchangeRateResponse
+import com.hantolly.model.DisplayExchangeRateUpsertRequest
 import com.hantolly.model.ModelPriceResponse
 import com.hantolly.model.ModelPriceUpsertRequest
 import com.hantolly.model.ModelTokenRateDto
@@ -117,6 +119,11 @@ class AdminCatalogApplicationService(
             effectiveFrom = saved.effectiveFrom.atOffset(ZoneOffset.UTC),
         )
     }
+
+    fun upsertDisplayExchangeRate(
+        tenantId: UUID,
+        body: DisplayExchangeRateUpsertRequest,
+    ): DisplayExchangeRateResponse = metering.upsertDisplayExchangeRate(tenantId, body.toDomain()).toResponse()
 
     private fun buildPricingRule(
         feature: String,

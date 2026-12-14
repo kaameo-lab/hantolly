@@ -316,6 +316,60 @@ class Phase1MeteringApiIntegrationTest {
         assertEquals(250L, reportRow.estRevenueMinor)
         assertEquals("0.0775", reportRow.costUsd)
         assertEquals(1L, reportRow.unpricedCalls)
+        // No Display Exchange Rate yet: USD cost is reported, converted cost and net margin stay empty (ADR-0007)
+        assertNull(reportRow.costMinor)
+        assertNull(reportRow.marginMinor)
+        assert(reportRow.unconvertedCalls > 0L)
+
+        // Invalid display rates are rejected; SERVER keys cannot set them
+        for (bad in listOf("0", "-1", "1400.1234567", "abc")) {
+            mockMvc
+                .put("/api/v1/display-exchange-rates") {
+                    header("Authorization", "Bearer $adminKey")
+                    contentType = MediaType.APPLICATION_JSON
+                    content = """{"minorPerUsd":"$bad","effectiveFrom":"2027-01-01T00:00:00Z"}"""
+                }.andExpect {
+                    status { isBadRequest() }
+                    jsonPath("$.code") { value("INVALID_AMOUNT") }
+                }
+        }
+        mockMvc
+            .put("/api/v1/display-exchange-rates") {
+                header("Authorization", "Bearer $serverKey")
+                contentType = MediaType.APPLICATION_JSON
+                content = """{"minorPerUsd":"1400","effectiveFrom":"2027-01-01T00:00:00Z"}"""
+            }.andExpect { status { isForbidden() } }
+
+        // KRW 1,400/USD from Jan 1, KRW 1,500/USD from Jan 2 09:30 (after report.generate at 09:00)
+        for ((rate, from) in listOf("1400" to "2027-01-01T00:00:00Z", "1500.5" to "2027-01-02T09:30:00Z")) {
+            mockMvc
+                .put("/api/v1/display-exchange-rates") {
+                    header("Authorization", "Bearer $adminKey")
+                    contentType = MediaType.APPLICATION_JSON
+                    content = """{"minorPerUsd":"$rate","effectiveFrom":"$from"}"""
+                }.andExpect {
+                    status { isOk() }
+                    jsonPath("$.minorPerUsd") { value(rate) }
+                }
+        }
+
+        val convertedJson =
+            mockMvc
+                .get("/api/v1/margin") {
+                    header("Authorization", "Bearer $serverKey")
+                    param("from", "2027-01-01T00:00:00Z")
+                    param("to", "2027-01-03T00:00:00Z")
+                    param("group", "feature")
+                }.andExpect { status { isOk() } }
+                .andReturn()
+                .response.contentAsString
+        val converted = objectMapper.readValue(convertedJson, MarginQueryResponse::class.java)
+        assertEquals(listOf("1400", "1500.5"), converted.displayExchangeRates.map { it.minorPerUsd })
+        val convertedReport = converted.rows.first { it.groupKey == "report.generate" }
+        // $0.0775 at KRW 1,400 = 108.5 -> floor 108; margin 250 - 108 = 142
+        assertEquals(108L, convertedReport.costMinor)
+        assertEquals(142L, convertedReport.marginMinor)
+        assertEquals(0L, convertedReport.unconvertedCalls)
 
         // Margin query by node: writer (token rule) has attributed revenue; summarizer (fixed rule) has null revenue
         val byNodeJson =

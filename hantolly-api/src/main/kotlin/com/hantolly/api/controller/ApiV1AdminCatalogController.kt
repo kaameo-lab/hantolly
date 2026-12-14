@@ -3,6 +3,8 @@ package com.hantolly.api.controller
 import com.hantolly.api.auth.ApiKeyScope
 import com.hantolly.api.auth.requirePrincipal
 import com.hantolly.api.service.AdminCatalogApplicationService
+import com.hantolly.model.DisplayExchangeRateResponse
+import com.hantolly.model.DisplayExchangeRateUpsertRequest
 import com.hantolly.model.ModelPriceResponse
 import com.hantolly.model.ModelPriceUpsertRequest
 import com.hantolly.model.PlanResponse
@@ -41,5 +43,13 @@ class ApiV1AdminCatalogController(
     ): ModelPriceResponse {
         val principal = request.requirePrincipal(ApiKeyScope.ADMIN)
         return adminCatalogService.upsertModelPrice(principal.tenantId, model, body)
+    }
+
+    override fun upsertDisplayExchangeRate(
+        request: HttpServletRequest,
+        body: DisplayExchangeRateUpsertRequest,
+    ): DisplayExchangeRateResponse {
+        val principal = request.requirePrincipal(ApiKeyScope.ADMIN)
+        return adminCatalogService.upsertDisplayExchangeRate(principal.tenantId, body)
     }
 }

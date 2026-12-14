@@ -106,7 +106,11 @@ class ApiExceptionHandler : ResponseEntityExceptionHandler() {
     ): ProblemDetail {
         val msg = ex.message ?: "Validation failed"
         val code =
-            if (msg.startsWith("Invalid credit") || msg.startsWith("Invalid USD") || msg.startsWith("Invalid per-token")) {
+            if (msg.startsWith("Invalid credit") ||
+                msg.startsWith("Invalid USD") ||
+                msg.startsWith("Invalid per-token") ||
+                msg.startsWith("Invalid display exchange rate")
+            ) {
                 ErrorCode.INVALID_AMOUNT
             } else {
                 ErrorCode.VALIDATION_ERROR

@@ -1,5 +1,7 @@
 package com.hantolly.api.controller
 
+import com.hantolly.model.DisplayExchangeRateResponse
+import com.hantolly.model.DisplayExchangeRateUpsertRequest
 import com.hantolly.model.ModelPriceResponse
 import com.hantolly.model.ModelPriceUpsertRequest
 import com.hantolly.model.PlanResponse
@@ -81,4 +83,24 @@ interface ApiV1AdminCatalogApi {
         @Parameter(description = "LLM model identifier", example = "large-model") @PathVariable model: String,
         @RequestBody body: ModelPriceUpsertRequest,
     ): ModelPriceResponse
+
+    @Operation(
+        summary = "Upsert display exchange rate",
+        description =
+            "Registers a versioned USD -> tenant-currency rate (minor units per 1 USD). " +
+                "Used only to show LLM cost and net margin in the tenant's currency; recorded cost stays in USD.",
+    )
+    @ApiResponses(
+        ApiResponse(responseCode = "200", description = "Display exchange rate version saved"),
+        ApiResponse(
+            responseCode = "400",
+            description = "Invalid rate",
+            content = [Content(mediaType = "application/problem+json", schema = Schema(implementation = ProblemDetailResponse::class))],
+        ),
+    )
+    @PutMapping("/display-exchange-rates")
+    fun upsertDisplayExchangeRate(
+        @Parameter(hidden = true) request: HttpServletRequest,
+        @RequestBody body: DisplayExchangeRateUpsertRequest,
+    ): DisplayExchangeRateResponse
 }
