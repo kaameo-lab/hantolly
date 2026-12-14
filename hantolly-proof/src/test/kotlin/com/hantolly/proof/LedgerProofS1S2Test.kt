@@ -13,7 +13,9 @@ import com.hantolly.metering.IdempotencyConflictException
 import com.hantolly.metering.IdempotencyGuard
 import com.hantolly.metering.IdempotencyHasher
 import com.hantolly.metering.IdempotentResponse
-import com.hantolly.metering.PriceBookRepository
+import com.hantolly.metering.PricingRuleRepository
+import com.hantolly.metering.PricingRuleType
+import com.hantolly.metering.PricingRuleVersion
 import com.zaxxer.hikari.HikariConfig
 import com.zaxxer.hikari.HikariDataSource
 import org.flywaydb.core.Flyway
@@ -57,7 +59,7 @@ class LedgerProofS1S2Test {
     private lateinit var txManager: DataSourceTransactionManager
     private lateinit var ledger: LedgerEngine
     private lateinit var idempotency: IdempotencyGuard
-    private lateinit var priceBook: PriceBookRepository
+    private lateinit var pricingRules: PricingRuleRepository
     private lateinit var invariants: InvariantChecker
 
     @BeforeAll
@@ -82,7 +84,7 @@ class LedgerProofS1S2Test {
         txManager = DataSourceTransactionManager(dataSource)
         ledger = LedgerEngine(jdbc, txManager)
         idempotency = IdempotencyGuard(jdbc, txManager)
-        priceBook = PriceBookRepository(jdbc)
+        pricingRules = PricingRuleRepository(jdbc)
         invariants = InvariantChecker(jdbc)
     }
 
@@ -110,11 +112,14 @@ class LedgerProofS1S2Test {
             ),
         )
         val price =
-            priceBook.upsert(
-                tenantId = tenantId,
-                feature = "doc.summary",
-                unitPrice = LedgerAmount(5_000L), // 5 credits per unit; quantity=2 => 10 credits per reservation
-                effectiveFrom = Instant.now().minus(1, ChronoUnit.HOURS),
+            pricingRules.upsert(
+                tenantId,
+                PricingRuleVersion(
+                    feature = "doc.summary",
+                    ruleType = PricingRuleType.QUANTITY_X_UNIT,
+                    creditsOrUnitPrice = LedgerAmount(5_000L), // 5 credits per unit; quantity=2 => 10 credits per reservation
+                    effectiveFrom = Instant.now().minus(1, ChronoUnit.HOURS),
+                ),
             )
 
         val ready = CountDownLatch(totalRequests)
@@ -138,7 +143,7 @@ class LedgerProofS1S2Test {
                                         feature = "doc.summary",
                                         idemKey = "s1_req_$idx",
                                         quantity = 2L,
-                                        unitPrice = price.unitPrice,
+                                        unitPrice = price.creditsOrUnitPrice,
                                         priceFrom = price.effectiveFrom,
                                     ),
                                 )
@@ -201,11 +206,14 @@ class LedgerProofS1S2Test {
             ),
         )
         val price =
-            priceBook.upsert(
-                tenantId = tenantId,
-                feature = "img.gen",
-                unitPrice = LedgerAmount(10_000L),
-                effectiveFrom = Instant.now().minus(1, ChronoUnit.HOURS),
+            pricingRules.upsert(
+                tenantId,
+                PricingRuleVersion(
+                    feature = "img.gen",
+                    ruleType = PricingRuleType.QUANTITY_X_UNIT,
+                    creditsOrUnitPrice = LedgerAmount(10_000L),
+                    effectiveFrom = Instant.now().minus(1, ChronoUnit.HOURS),
+                ),
             )
 
         Executors.newVirtualThreadPerTaskExecutor().use { pool ->
@@ -232,7 +240,7 @@ class LedgerProofS1S2Test {
                                                 feature = "img.gen",
                                                 idemKey = idemKey,
                                                 quantity = 1L,
-                                                unitPrice = price.unitPrice,
+                                                unitPrice = price.creditsOrUnitPrice,
                                                 priceFrom = price.effectiveFrom,
                                             ),
                                         )
@@ -284,7 +292,7 @@ class LedgerProofS1S2Test {
                         feature = "img.gen",
                         idemKey = retryKey,
                         quantity = 1L,
-                        unitPrice = price.unitPrice,
+                        unitPrice = price.creditsOrUnitPrice,
                         priceFrom = price.effectiveFrom,
                     ),
                 )
@@ -311,7 +319,7 @@ class LedgerProofS1S2Test {
                             feature = "img.gen",
                             idemKey = retryKey,
                             quantity = 1L,
-                            unitPrice = price.unitPrice,
+                            unitPrice = price.creditsOrUnitPrice,
                             priceFrom = price.effectiveFrom,
                         ),
                     )
