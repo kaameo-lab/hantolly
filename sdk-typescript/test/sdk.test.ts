@@ -225,8 +225,18 @@ test("queryMargin formats parameters and HantollyError surfaces server error cod
         );
         return;
       }
-      res.writeHead(409, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ code: "IDEMPOTENCY_CONFLICT", message: "payload mismatch" }));
+      res.writeHead(409, { "Content-Type": "application/problem+json" });
+      res.end(
+        JSON.stringify({
+          type: "https://hantolly.com/errors/idempotency-conflict",
+          title: "Idempotency Conflict",
+          status: 409,
+          detail: "payload mismatch",
+          instance: "/api/v1/usage",
+          code: "IDEMPOTENCY_CONFLICT",
+          details: {},
+        }),
+      );
     },
     async (baseUrl, captured) => {
       const client = new Hantolly({ baseUrl, apiKey: "ht_live_test" });
@@ -246,7 +256,12 @@ test("queryMargin formats parameters and HantollyError surfaces server error cod
             { customerId: "user_kim", feature: "doc.summary" },
             "idem_conflict",
           ),
-        (err: unknown) => err instanceof HantollyError && err.status === 409 && err.code === "IDEMPOTENCY_CONFLICT",
+        (err: unknown) =>
+          err instanceof HantollyError &&
+          err.status === 409 &&
+          err.code === "IDEMPOTENCY_CONFLICT" &&
+          err.message === "payload mismatch" &&
+          err.type === "https://hantolly.com/errors/idempotency-conflict",
       );
     },
   );

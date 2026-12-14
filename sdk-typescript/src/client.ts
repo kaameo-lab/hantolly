@@ -196,15 +196,37 @@ export class Hantolly {
         let code = "HTTP_ERROR";
         let message = `HTTP ${res.status}`;
         let details: Record<string, unknown> = {};
+        let problem: { type?: string; title?: string; instance?: string; requestId?: string } | undefined;
         try {
-          const errJson = JSON.parse(text) as { code?: string; message?: string; details?: Record<string, unknown> };
+          const errJson = JSON.parse(text) as {
+            type?: string;
+            title?: string;
+            detail?: string;
+            instance?: string;
+            code?: string;
+            message?: string;
+            details?: Record<string, unknown>;
+            requestId?: string;
+          };
           if (errJson.code) code = errJson.code;
-          if (errJson.message) message = errJson.message;
+          if (errJson.detail) {
+            message = errJson.detail;
+          } else if (errJson.message) {
+            message = errJson.message;
+          } else if (errJson.title) {
+            message = errJson.title;
+          }
           if (errJson.details) details = errJson.details;
+          problem = {
+            type: errJson.type,
+            title: errJson.title,
+            instance: errJson.instance,
+            requestId: errJson.requestId,
+          };
         } catch {
           if (text) message = text;
         }
-        throw new HantollyError(res.status, code, message, details);
+        throw new HantollyError(res.status, code, message, details, problem);
       }
 
       return JSON.parse(text) as T;

@@ -161,18 +161,27 @@ export interface UsageQueue {
 export class HantollyError extends Error {
   readonly status: number;
   readonly code: string;
+  readonly type?: string;
+  readonly title?: string;
+  readonly instance?: string;
   readonly details: Record<string, unknown>;
+  readonly requestId?: string;
 
   constructor(
     status: number,
     code: string,
     message: string,
     details: Record<string, unknown> = {},
+    problem?: { type?: string; title?: string; instance?: string; requestId?: string },
   ) {
     super(message);
     this.name = "HantollyError";
     this.status = status;
     this.code = code;
     this.details = details;
+    this.type = problem?.type;
+    this.title = problem?.title;
+    this.instance = problem?.instance;
+    this.requestId = problem?.requestId;
   }
 }
