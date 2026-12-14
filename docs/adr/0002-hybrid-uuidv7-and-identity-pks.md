@@ -4,7 +4,7 @@ status: accepted
 
 # Hybrid UUIDv7 and IDENTITY primary keys
 
-Externally exposed identifiers (`tenant_id`, `tenant_api_key.id`, `journal_txn.id`, `ledger_lot.id`, `reservation.id`) use monotonic UUIDv7 (`UUID`), while internal-only high-frequency tables (`account`, `journal_entry`, `lot_consumption`, `outbox`) use 8-byte `BIGINT GENERATED ALWAYS AS IDENTITY`. Monotonic UUIDv7 prevents Tenants or end users from enumerating Tenant count, API key count, or transaction volume while preserving B-tree append locality and FIFO `ORDER BY id` ordering; keeping internal join-heavy tables at 8 bytes minimizes index size and improves buffer cache hit rates under high concurrency.
+Externally exposed identifiers (`tenant_id`, `tenant_api_key.id`, `journal_txn.id`, `ledger_lot.id`, `reservation.id`) use monotonic UUIDv7 (`UUID`), while internal-only high-frequency tables (`account`, `journal_entry`, `lot_consumption`, `outbox`, `arrears_item`, `uncollected_usage`) use 8-byte `BIGINT GENERATED ALWAYS AS IDENTITY`. Monotonic UUIDv7 prevents Tenants or end users from enumerating Tenant count, API key count, or transaction volume while preserving B-tree append locality and FIFO `ORDER BY id` ordering; keeping internal join-heavy tables at 8 bytes minimizes index size and improves buffer cache hit rates under high concurrency.
 
 ## Considered Options
 

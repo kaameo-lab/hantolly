@@ -15,5 +15,8 @@ Hantolly does not wrap LLM calls, so it cannot stop work midway; it can only gat
 
 - An Overrun kept as Arrears counts toward the Shortfall Policy limit and may exceed it; exceeding the limit only blocks new work.
 - Commit may exceed the reserved quantity; the overflow goes to the Wallet, then Arrears, then the Overrun Policy. A request-end Debit no longer fails on a short Wallet, because the work has already run.
+- A Reservation may hold Arrears within the shortfall limit when the Wallet is short; unused held Arrears are released before unused lot holds, and used ones become shortfall Arrears bound by the reserve-time limit.
+- Adjustments never settle Arrears, paid or not. A payment received outside Hantolly settles Arrears through a Manual Settlement, which creates one POSTPAID Lot per payment reference.
+- Invariants: I10a (open Arrears items plus Arrears held by reservations equal the ARREARS account), I10b (shortfall Arrears stay within the limit in effect; overrun may exceed it), I10c (one settlement per payment, its Lot spent entirely on Arrears).
 - Arrears items carry a reason (outage, shortfall, overrun), and written-off overruns are kept outside the journal as uncollected usage. The ledger receives the shortfall limit, Overrun Policy, and whether to offset on Grant from its caller; it stores no Plan settings itself.
 - Where work stops (per request, per Feature run, per workflow) stays the Tenant's choice, expressed through Reservation scope and balance signals.

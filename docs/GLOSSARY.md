@@ -118,6 +118,10 @@ _Avoid_: Bad debt, Loss, Arrears
 How a Customer's Arrears get paid: offset from the next paid Grant, charged after the billing period closes, or settled manually by the Tenant.
 _Avoid_: Payment method, Collection
 
+**Manual Settlement**:
+A payment the Tenant received outside Hantolly (such as a bank transfer) recorded against a Customer's Arrears; each payment settles at most once.
+_Avoid_: Adjustment, Write-off, Repayment
+
 **Journal Transaction**:
 An immutable, balanced movement of units across two or more Accounts whose net sum is always zero.
 _Avoid_: Transfer, Ledger row
@@ -133,7 +137,7 @@ The issuance of a new Lot into a Customer's Wallet from Issued; when the Custome
 _Avoid_: Top-up, Mint, Deposit
 
 **Reservation**:
-A time-bounded Hold against one or more Lots priced at the Feature's active Price Book version before work starts.
+A time-bounded Hold placed before work starts, priced at the Feature's active Price Book version, taken from the Customer's Lots and, when the Wallet is short, from Arrears within the Shortfall Policy limit.
 _Avoid_: Pre-auth, Quota lock
 
 **Commit**:
@@ -147,6 +151,10 @@ _Avoid_: Void, Unlock, Refund
 **Debit**:
 Direct unit consumption without a prior Reservation, also used to reconcile offline failover usage; any part the Wallet cannot cover follows the Shortfall Policy, then the Overrun Policy.
 _Avoid_: Deduction, Spend
+
+**Adjustment**:
+An operator's manual correction or gift of units to a Customer, with a recorded actor and reason; it never settles Arrears.
+_Avoid_: Manual Settlement, Top-up, Fix
 
 **Refund**:
 Reversal of unused (available) or post-expiry (expired) units from a specific Lot back to Issued, bounded by the Lot's unrefunded, unrecognized paid value.
