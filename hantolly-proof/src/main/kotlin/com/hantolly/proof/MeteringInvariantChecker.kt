@@ -7,6 +7,7 @@ import com.hantolly.metering.PricingRuleRepository
 import com.hantolly.metering.PricingRuleType
 import com.hantolly.metering.RatingEngine
 import com.hantolly.metering.UsageNodeInput
+import com.hantolly.metering.UsdMicros
 import org.springframework.jdbc.core.simple.JdbcClient
 import java.time.Instant
 import java.util.UUID
@@ -99,7 +100,7 @@ class MeteringInvariantChecker(
                         priceRuleType = PricingRuleType.valueOf(rs.getString("price_rule_type")),
                         priceEffectiveFrom = rs.getTimestamp("price_effective_from").toInstant(),
                         ratedCredits = rs.getLong("rated_credits"),
-                        totalCostUsdMicro = rs.getLong("total_cost_usd_micro"),
+                        totalCostUsd = UsdMicros(rs.getLong("total_cost_usd_micro")),
                     )
                 }.list()
 
@@ -115,7 +116,7 @@ class MeteringInvariantChecker(
                         outputTokens = n.outputTokens,
                         cacheReadTokens = n.cacheReadTokens,
                         cacheWriteTokens = n.cacheWriteTokens,
-                        reportedCostUsdMicro = if (n.costSource == CostSource.REPORTED) n.costUsdMicro else null,
+                        reportedCostUsd = if (n.costSource == CostSource.REPORTED) n.costUsd else null,
                     )
                 }
 
@@ -129,7 +130,7 @@ class MeteringInvariantChecker(
                     )
             }
 
-            var recomputedCost = 0L
+            var recomputedCost = UsdMicros.ZERO
             nodes.forEachIndexed { idx, storedNode ->
                 if (recomputedRating.nodeCredits[idx].micros != storedNode.ratedCredits) {
                     violations +=
@@ -144,24 +145,24 @@ class MeteringInvariantChecker(
                         modelPrices.findExactVersionOrNull(event.tenantId, storedNode.model, pinned)
                     }
                 val recomputedNodeCost = CostCalculator.calculate(inputs[idx], catalogPrice)
-                if (recomputedNodeCost.costUsdMicro != storedNode.costUsdMicro || recomputedNodeCost.costSource != storedNode.costSource) {
+                if (recomputedNodeCost.costUsd != storedNode.costUsd || recomputedNodeCost.costSource != storedNode.costSource) {
                     violations +=
                         InvariantViolation(
                             "I12_NODE_COST_MISMATCH",
                             1L,
-                            "Node ${storedNode.id} cost mismatch: stored=(${storedNode.costSource},${storedNode.costUsdMicro}), " +
-                                "recomputed=(${recomputedNodeCost.costSource},${recomputedNodeCost.costUsdMicro})",
+                            "Node ${storedNode.id} cost mismatch: stored=(${storedNode.costSource},${storedNode.costUsd}), " +
+                                "recomputed=(${recomputedNodeCost.costSource},${recomputedNodeCost.costUsd})",
                         )
                 }
-                recomputedCost += recomputedNodeCost.costUsdMicro
+                recomputedCost += recomputedNodeCost.costUsd
             }
 
-            if (recomputedCost != event.totalCostUsdMicro) {
+            if (recomputedCost != event.totalCostUsd) {
                 violations +=
                     InvariantViolation(
                         "I12_EVENT_COST_MISMATCH",
                         1L,
-                        "Event ${event.id} total USD cost mismatch: stored=${event.totalCostUsdMicro}, recomputed=$recomputedCost",
+                        "Event ${event.id} total USD cost mismatch: stored=${event.totalCostUsd}, recomputed=$recomputedCost",
                     )
             }
         }
@@ -191,7 +192,7 @@ class MeteringInvariantChecker(
                     cacheWriteTokens = rs.getLong("cache_write_tokens"),
                     ratedCredits = rs.getLong("rated_credits"),
                     modelPriceEffectiveFrom = rs.getTimestamp("model_price_effective_from")?.toInstant(),
-                    costUsdMicro = rs.getLong("cost_usd_micro"),
+                    costUsd = UsdMicros(rs.getLong("cost_usd_micro")),
                     costSource = CostSource.valueOf(rs.getString("cost_source")),
                 )
             }.list()
@@ -204,7 +205,7 @@ class MeteringInvariantChecker(
         val priceRuleType: PricingRuleType,
         val priceEffectiveFrom: Instant,
         val ratedCredits: Long,
-        val totalCostUsdMicro: Long,
+        val totalCostUsd: UsdMicros,
     )
 
     private data class StoredNodeRow(
@@ -217,7 +218,7 @@ class MeteringInvariantChecker(
         val cacheWriteTokens: Long,
         val ratedCredits: Long,
         val modelPriceEffectiveFrom: Instant?,
-        val costUsdMicro: Long,
+        val costUsd: UsdMicros,
         val costSource: CostSource,
     )
 }

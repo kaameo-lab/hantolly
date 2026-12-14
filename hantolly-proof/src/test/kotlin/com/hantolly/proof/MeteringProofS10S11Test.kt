@@ -11,6 +11,7 @@ import com.hantolly.metering.PricingRuleVersion
 import com.hantolly.metering.RecordUsageCommand
 import com.hantolly.metering.TokenCreditRate
 import com.hantolly.metering.UsageNodeInput
+import com.hantolly.metering.UsdMicros
 import com.zaxxer.hikari.HikariConfig
 import com.zaxxer.hikari.HikariDataSource
 import org.flywaydb.core.Flyway
@@ -109,8 +110,8 @@ class MeteringProofS10S11Test {
             tenantId,
             ModelPriceVersion(
                 model = "large-model",
-                inputUsdMicroPer1m = 3_000_000L,
-                outputUsdMicroPer1m = 15_000_000L,
+                inputUsdPer1m = UsdMicros(3_000_000L),
+                outputUsdPer1m = UsdMicros(15_000_000L),
                 effectiveFrom = baseTime.minus(1, ChronoUnit.DAYS),
             ),
         )
@@ -240,15 +241,15 @@ class MeteringProofS10S11Test {
         // Model provider price drops at t1 and changes again at t2
         metering.modelPrices.upsert(
             tenantId,
-            ModelPriceVersion("flagship", 5_000_000L, 20_000_000L, 500_000L, 6_000_000L, t0),
+            ModelPriceVersion("flagship", UsdMicros(5_000_000L), UsdMicros(20_000_000L), UsdMicros(500_000L), UsdMicros(6_000_000L), t0),
         )
         metering.modelPrices.upsert(
             tenantId,
-            ModelPriceVersion("flagship", 3_000_000L, 15_000_000L, 300_000L, 3_750_000L, t1),
+            ModelPriceVersion("flagship", UsdMicros(3_000_000L), UsdMicros(15_000_000L), UsdMicros(300_000L), UsdMicros(3_750_000L), t1),
         )
         metering.modelPrices.upsert(
             tenantId,
-            ModelPriceVersion("flagship", 2_000_000L, 10_000_000L, 200_000L, 2_500_000L, t2),
+            ModelPriceVersion("flagship", UsdMicros(2_000_000L), UsdMicros(10_000_000L), UsdMicros(200_000L), UsdMicros(2_500_000L), t2),
         )
 
         // Send out-of-order requests right before, exactly at, and after each effective_from boundary
@@ -293,20 +294,20 @@ class MeteringProofS10S11Test {
                 PricingRuleType.FIXED_PER_REQUEST -> {
                     assertEquals(LedgerAmount(10_000_000L), res.ratedCredits)
                     // 10k*5 + 2k*20 + 4k*0.5 + 1k*6 = 50_000 + 40_000 + 2_000 + 6_000 = 98_000 micro-USD
-                    assertEquals(98_000L, res.totalCostUsdMicro)
+                    assertEquals(UsdMicros(98_000L), res.totalCostUsd)
                 }
 
                 PricingRuleType.QUANTITY_X_UNIT -> {
                     assertEquals(LedgerAmount(14_000_000L), res.ratedCredits) // 4 * 3.5 = 14
                     // 10k*3 + 2k*15 + 4k*0.3 + 1k*3.75 = 30_000 + 30_000 + 1_200 + 3_750 = 64_950 micro-USD
-                    assertEquals(64_950L, res.totalCostUsdMicro)
+                    assertEquals(UsdMicros(64_950L), res.totalCostUsd)
                 }
 
                 PricingRuleType.MODEL_TOKEN_RATES -> {
                     // 10k*0.0005(5) + 2k*0.004(8) + 4k*0.00005(0.2) + 1k*0.0006(0.6) = 13.8 credits
                     assertEquals(LedgerAmount(13_800_000L), res.ratedCredits)
                     // 10k*2 + 2k*10 + 4k*0.2 + 1k*2.5 = 20_000 + 20_000 + 800 + 2_500 = 43_300 micro-USD
-                    assertEquals(43_300L, res.totalCostUsdMicro)
+                    assertEquals(UsdMicros(43_300L), res.totalCostUsd)
                 }
             }
         }
