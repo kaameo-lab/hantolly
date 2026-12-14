@@ -12,4 +12,5 @@ status: accepted
 
 ## Consequences
 
-- `hantolly-ledger` depends only on `spring-jdbc` and `spring-tx` (no Spring Web or gateway SDKs), and API adapters translate between `CreditAmount` / `KRW` and `LedgerAmount` / `minor` at the boundary.
+- `LedgerAmount` and `UuidV7` live in `hantolly-core`, a dependency-free module shared with `hantolly-metering`, so metering can use the same unit-agnostic quantity without depending on the ledger (ADR-0006). `hantolly-core` follows the same no-domain-terms rule.
+- `hantolly-ledger` depends only on `hantolly-core`, `spring-jdbc`, and `spring-tx` (no Spring Web or gateway SDKs), and API adapters translate between `CreditAmount` / `KRW` and `LedgerAmount` / `minor` at the boundary.

@@ -12,8 +12,9 @@
 
 | 모듈 | 라이선스 | 역할 |
 | --- | --- | --- |
+| `hantolly-core` | AGPL-3.0 | 의존성 없는 공용 값 타입(`LedgerAmount` 백만분의 1 단위 수량, `UuidV7`) |
 | `hantolly-ledger` | AGPL-3.0 | 단위 중립 복식부기 원장, 로트 FIFO, 예약·확정·해제, 지연 만료, 환불, 미수 상환 |
-| `hantolly-metering` | AGPL-3.0 | `READ COMMITTED` 멱등 처리기, 버전별 기능 단가표 |
+| `hantolly-metering` | AGPL-3.0 | 사용량 계측, `READ COMMITTED` 멱등 처리기, 가격 규칙 3종, 3단계 USD 원가 계산, 마진 조회. 원장에 의존하지 않는다 |
 | `hantolly-api` | AGPL-3.0 | Spring Boot 4 REST 서버, Flyway 마이그레이션, 만료·아웃박스 워커 |
 | `hantolly-proof` | AGPL-3.0 | SQL 불변식 검사기(`I1`~`I9`) 및 장애 주입 하니스(`S1`~`S8`) |
 | `hantolly-api-model` | Apache-2.0 | 공용 REST DTO, 엄격한 소수점 금액 파서, 표준 에러 코드 |
