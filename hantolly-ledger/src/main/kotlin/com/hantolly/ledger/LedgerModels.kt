@@ -31,6 +31,9 @@ enum class LotSourceType {
     PROMO,
     CONTRACT,
     ADJUST,
+
+    /** Created by a manual settlement or a period-end charge to pay existing Arrears. */
+    POSTPAID,
 }
 
 enum class ReservationStatus {

@@ -42,11 +42,17 @@ data class ReserveCommand(
     val unitPrice: LedgerAmount,
     val priceFrom: Instant,
     val ttlSeconds: Long = 600L,
+    /**
+     * Shortfall policy: Arrears this reservation may hold beyond the Wallet, counted together with the
+     * customer's other non-outage Arrears (open items and other held reservations). Zero means block.
+     */
+    val shortfallLimit: LedgerAmount = LedgerAmount.ZERO,
 ) {
     init {
         require(quantity > 0) { "quantity must be positive" }
         require(unitPrice.micros >= 0) { "unitPrice must be non-negative" }
         require(ttlSeconds > 0) { "ttlSeconds must be positive" }
+        require(shortfallLimit.micros >= 0) { "shortfallLimit must be non-negative" }
     }
 }
 
@@ -56,6 +62,9 @@ data class ReserveResult(
     val priceFrom: Instant,
     val walletBalance: LedgerAmount,
     val expiresAt: Instant,
+    /** Part of [reservedAmount] held from Arrears under the shortfall limit. */
+    val arrearsHeld: LedgerAmount = LedgerAmount.ZERO,
+    val arrearsBalance: LedgerAmount = LedgerAmount.ZERO,
 )
 
 data class CommitCommand(
@@ -165,8 +174,6 @@ data class AdjustCommand(
     val expiresAt: Instant? = null,
     val actor: String,
     val reason: String,
-    /** Same rule as [GrantCommand.settleArrearsFirst]: only a paid positive adjustment settles Arrears. */
-    val settleArrearsFirst: Boolean,
 ) {
     init {
         require(delta.micros != 0L) { "Adjustment delta must be non-zero" }
@@ -176,11 +183,39 @@ data class AdjustCommand(
     }
 }
 
+/** Adjustments correct or gift units; they never settle Arrears. Paying Arrears is [ManualSettlementCommand]'s job. */
 data class AdjustResult(
     val txnId: UUID,
     val createdLotId: UUID?,
-    val settledArrears: LedgerAmount,
     val walletBalance: LedgerAmount,
+    val arrearsBalance: LedgerAmount,
+)
+
+/**
+ * A payment the tenant received outside Hantolly (e.g., bank transfer) that pays a customer's Arrears.
+ * Creates one POSTPAID lot for [paymentRef] and settles open Arrears from it in FIFO order (ADR-0008).
+ */
+data class ManualSettlementCommand(
+    val tenantId: UUID,
+    val customerId: String,
+    /** Units of Arrears this payment covers; must not exceed the open Arrears. */
+    val amount: LedgerAmount,
+    val paidMinor: Long,
+    /** The tenant's reference for the payment; each reference settles at most once. */
+    val paymentRef: String,
+    val actor: String,
+) {
+    init {
+        require(amount.micros > 0) { "Settlement amount must be positive" }
+        require(paidMinor > 0) { "paidMinor must be positive for a settlement" }
+        require(paymentRef.isNotBlank()) { "paymentRef must not be blank" }
+        require(actor.isNotBlank()) { "actor must not be blank" }
+    }
+}
+
+data class ManualSettlementResult(
+    val lotId: UUID,
+    val settledArrears: LedgerAmount,
     val arrearsBalance: LedgerAmount,
 )
 

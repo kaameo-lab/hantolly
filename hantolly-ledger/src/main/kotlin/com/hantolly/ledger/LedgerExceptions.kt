@@ -25,6 +25,15 @@ class ReservationAlreadyFinalizedException(
     val status: ReservationStatus,
 ) : LedgerException("Reservation $reservationId already finalized with status $status")
 
+class SettlementExceedsArrearsException(
+    val openArrears: LedgerAmount,
+    val requested: LedgerAmount,
+) : LedgerException("Settlement ${requested.micros} exceeds open arrears ${openArrears.micros}")
+
+class PaymentAlreadySettledException(
+    val paymentRef: String,
+) : LedgerException("Payment '$paymentRef' has already settled arrears")
+
 class LotNotFoundException(
     val lotId: UUID,
 ) : LedgerException("Lot not found: $lotId")

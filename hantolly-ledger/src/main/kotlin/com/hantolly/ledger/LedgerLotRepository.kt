@@ -304,16 +304,22 @@ internal class LedgerLotRepository(
         amount: Long,
         reason: ArrearsReason,
         occurredAt: Instant? = null,
+        shortfallLimit: Long? = null,
+        owedBefore: Long? = null,
     ) {
         jdbc
             .sql(
                 """
-                INSERT INTO arrears_item (txn_id, tenant_id, customer_id, feature, amount, settled, occurred_at, reason)
+                INSERT INTO arrears_item (
+                  txn_id, tenant_id, customer_id, feature, amount, settled, occurred_at, reason, shortfall_limit, owed_before
+                )
                 VALUES (:txnId, :tenantId, :customerId, :feature, :amount, 0,
-                        COALESCE(CAST(:occurredAt AS timestamptz), now()), :reason)
+                        COALESCE(CAST(:occurredAt AS timestamptz), now()), :reason, :shortfallLimit, :owedBefore)
                 """.trimIndent(),
             ).param("txnId", txnId)
             .param("reason", reason.name)
+            .param("shortfallLimit", SqlParameterValue(Types.BIGINT, shortfallLimit))
+            .param("owedBefore", SqlParameterValue(Types.BIGINT, owedBefore))
             .param("tenantId", tenantId)
             .param("customerId", customerId)
             .param("feature", feature)
@@ -375,6 +381,34 @@ internal class LedgerLotRepository(
             ).param("tenantId", tenantId)
             .param("customerId", customerId)
             .query(Long::class.java)
+            .single()
+
+    /** Open (unsettled) Arrears items, which a manual settlement can pay. */
+    fun sumOpenArrears(
+        tenantId: UUID,
+        customerId: String,
+    ): Long =
+        jdbc
+            .sql(
+                """
+                SELECT COALESCE(SUM(amount - settled), 0)
+                  FROM arrears_item
+                 WHERE tenant_id = :tenantId AND customer_id = :customerId AND settled < amount
+                """.trimIndent(),
+            ).param("tenantId", tenantId)
+            .param("customerId", customerId)
+            .query(Long::class.java)
+            .single()
+
+    fun postpaidLotExists(
+        tenantId: UUID,
+        paymentRef: String,
+    ): Boolean =
+        jdbc
+            .sql("SELECT EXISTS (SELECT 1 FROM ledger_lot WHERE tenant_id = :tenantId AND source_type = 'POSTPAID' AND source_ref = :ref)")
+            .param("tenantId", tenantId)
+            .param("ref", paymentRef)
+            .query(Boolean::class.java)
             .single()
 
     fun insertUncollected(

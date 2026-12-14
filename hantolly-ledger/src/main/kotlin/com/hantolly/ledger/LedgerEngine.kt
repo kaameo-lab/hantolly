@@ -103,19 +103,38 @@ class LedgerEngine(
                     tenantId = cmd.tenantId,
                     customerId = cmd.customerId,
                     lockHold = true,
-                    lockArrears = false,
+                    lockArrears = true,
                 )
             val expiredSum = expireOverdueLots(cmd.tenantId, cmd.customerId, accounts.walletId)
             val currentWallet = Math.subtractExact(accounts.walletBalance, expiredSum)
             val required = cmd.unitPrice * cmd.quantity
+            val fromWallet = minOf(maxOf(currentWallet, 0L), required.micros)
+            val fromArrears = Math.subtractExact(required.micros, fromWallet)
+
+            // Shortfall policy (ADR-0008): hold the rest from Arrears only within the limit, else block new work
+            val owedBefore =
+                if (fromArrears > 0L) {
+                    val owed = nonOutageArrearsOwed(cmd.tenantId, cmd.customerId, excludeReservationId = null)
+                    if (Math.addExact(owed, fromArrears) > cmd.shortfallLimit.micros) {
+                        throw InsufficientBalanceException(LedgerAmount(currentWallet), required)
+                    }
+                    owed
+                } else {
+                    null
+                }
+
             val reservationId = UuidV7.generate()
             val expiresAt = reservationRepo.computeExpiry(cmd.ttlSeconds)
-
+            if (fromWallet > 0L && !accountRepo.tryDeductBalance(accounts.walletId, fromWallet)) {
+                throw InsufficientBalanceException(LedgerAmount(currentWallet), required)
+            }
             if (required.micros > 0L) {
-                if (!accountRepo.tryDeductBalance(accounts.walletId, required.micros)) {
-                    throw InsufficientBalanceException(LedgerAmount(currentWallet), required)
-                }
                 accountRepo.addBalance(accounts.requireHoldId(), required.micros)
+            }
+            var arrearsBalance = accounts.requireArrearsBalance()
+            if (fromArrears > 0L) {
+                arrearsBalance = Math.subtractExact(arrearsBalance, fromArrears)
+                accountRepo.updateBalance(accounts.requireArrearsId(), arrearsBalance)
             }
 
             reservationRepo.insert(
@@ -130,13 +149,19 @@ class LedgerEngine(
                     unitPrice = cmd.unitPrice.micros,
                     amount = required.micros,
                     expiresAt = expiresAt,
+                    arrearsHeld = fromArrears,
+                    shortfallLimit = if (fromArrears > 0L) cmd.shortfallLimit.micros else null,
+                    arrearsOwedBefore = owedBefore,
                 ),
             )
 
             if (required.micros > 0L) {
-                holdLotsFifo(cmd.tenantId, cmd.customerId, reservationId, required.micros)
+                if (fromWallet > 0L) {
+                    holdLotsFifo(cmd.tenantId, cmd.customerId, reservationId, fromWallet)
+                }
                 val txnId = journalRepo.insertTxn(cmd.tenantId, TxnType.RESERVE, refId = reservationId.toString())
-                journalRepo.insertEntry(txnId, accounts.walletId, -required.micros)
+                if (fromWallet > 0L) journalRepo.insertEntry(txnId, accounts.walletId, -fromWallet)
+                if (fromArrears > 0L) journalRepo.insertEntry(txnId, accounts.requireArrearsId(), -fromArrears)
                 journalRepo.insertEntry(txnId, accounts.requireHoldId(), required.micros)
             }
 
@@ -144,8 +169,10 @@ class LedgerEngine(
                 reservationId = reservationId,
                 reservedAmount = required,
                 priceFrom = cmd.priceFrom,
-                walletBalance = LedgerAmount(Math.subtractExact(currentWallet, required.micros)),
+                walletBalance = LedgerAmount(Math.subtractExact(currentWallet, fromWallet)),
                 expiresAt = expiresAt,
+                arrearsHeld = LedgerAmount(fromArrears),
+                arrearsBalance = LedgerAmount(arrearsBalance),
             )
         }
 
@@ -167,7 +194,7 @@ class LedgerEngine(
             val (accounts, res) = lockHeldReservation(cmd.tenantId, cmd.reservationId)
             val holds = reservationRepo.findLotHolds(cmd.reservationId)
             val lockedLots = lotRepo.lockLotsById(holds.map { it.lotId })
-            val releaseOutcome = releaseLotHolds(holds, lockedLots, res.amount)
+            val releaseOutcome = releaseLotHolds(holds, lockedLots, res.lotHeld)
 
             val newWalletBalance = Math.addExact(accounts.walletBalance, releaseOutcome.returnedToWallet)
             if (res.amount > 0L) {
@@ -176,10 +203,17 @@ class LedgerEngine(
             if (releaseOutcome.returnedToWallet > 0L) {
                 accountRepo.updateBalance(accounts.walletId, newWalletBalance)
             }
+            // Arrears held under the shortfall limit go back to Arrears: the customer no longer owes them
+            if (res.arrearsHeld > 0L) {
+                accountRepo.updateBalance(
+                    accounts.requireArrearsId(),
+                    Math.addExact(accounts.requireArrearsBalance(), res.arrearsHeld),
+                )
+            }
 
             val releaseTxnId =
                 if (res.amount > 0L) {
-                    recordReleaseJournal(cmd.tenantId, cmd.reservationId, accounts, res.amount, releaseOutcome)
+                    recordReleaseJournal(cmd.tenantId, cmd.reservationId, accounts, res, releaseOutcome)
                 } else {
                     null
                 }
@@ -240,6 +274,7 @@ class LedgerEngine(
                     target = ChargeTarget(cmd.tenantId, cmd.customerId, cmd.feature, cmd.occurredAt, txnId, reservationId = null),
                     accounts = accounts,
                     currentWallet = currentWallet,
+                    currentArrears = currentArrears,
                     split = split,
                 )
 
@@ -306,6 +341,76 @@ class LedgerEngine(
             )
         }
 
+    /**
+     * Records a payment the tenant received outside Hantolly and settles the customer's open Arrears with it:
+     * one POSTPAID lot per [ManualSettlementCommand.paymentRef], consumed in full by FIFO settlement (ADR-0008, I10c).
+     */
+    fun settleManually(cmd: ManualSettlementCommand): ManualSettlementResult =
+        readCommittedTx.execute {
+            val accounts =
+                accountRepo.ensureAndLockCustomerAccounts(
+                    tenantId = cmd.tenantId,
+                    customerId = cmd.customerId,
+                    lockHold = false,
+                    lockArrears = true,
+                )
+            if (lotRepo.postpaidLotExists(cmd.tenantId, cmd.paymentRef)) {
+                throw PaymentAlreadySettledException(cmd.paymentRef)
+            }
+            val openArrears = lotRepo.sumOpenArrears(cmd.tenantId, cmd.customerId)
+            if (cmd.amount.micros > openArrears) {
+                throw SettlementExceedsArrearsException(LedgerAmount(openArrears), cmd.amount)
+            }
+
+            val issuedAccountId = accountRepo.ensureSystemAccount(cmd.tenantId, AccountKind.ISSUED)
+            val grantTxnId =
+                journalRepo.insertTxn(
+                    tenantId = cmd.tenantId,
+                    type = TxnType.GRANT,
+                    refId = cmd.paymentRef,
+                    actor = cmd.actor,
+                    reason = "manual settlement",
+                )
+            journalRepo.insertEntry(grantTxnId, issuedAccountId, -cmd.amount.micros)
+            journalRepo.insertEntry(grantTxnId, accounts.walletId, cmd.amount.micros)
+            val walletAfterGrant = Math.addExact(accounts.walletBalance, cmd.amount.micros)
+            accountRepo.updateBalance(accounts.walletId, walletAfterGrant)
+
+            val lotId =
+                lotRepo.insertLot(
+                    LotInsertSpec(
+                        tenantId = cmd.tenantId,
+                        customerId = cmd.customerId,
+                        grantedMicros = cmd.amount.micros,
+                        paidMinor = cmd.paidMinor,
+                        expiresAt = null,
+                        sourceType = LotSourceType.POSTPAID,
+                        sourceRef = cmd.paymentRef,
+                    ),
+                )
+            val settlement =
+                settleArrearsFromLot(
+                    SettlementContext(
+                        tenantId = cmd.tenantId,
+                        customerId = cmd.customerId,
+                        accounts = accounts,
+                        walletBalance = walletAfterGrant,
+                        lotId = lotId,
+                        lotGrantedMicros = cmd.amount.micros,
+                        lotPaidMinor = cmd.paidMinor,
+                    ),
+                )
+            check(settlement.settledMicros == cmd.amount.micros) {
+                "Manual settlement left ${cmd.amount.micros - settlement.settledMicros} micros of the POSTPAID lot unused"
+            }
+
+            ManualSettlementResult(
+                lotId = lotId,
+                settledArrears = LedgerAmount(settlement.settledMicros),
+                arrearsBalance = LedgerAmount(settlement.arrearsBalance),
+            )
+        }
+
     fun adjust(cmd: AdjustCommand): AdjustResult =
         readCommittedTx.execute {
             val isPositive = cmd.delta.micros > 0L
@@ -314,7 +419,7 @@ class LedgerEngine(
                     tenantId = cmd.tenantId,
                     customerId = cmd.customerId,
                     lockHold = false,
-                    lockArrears = isPositive,
+                    lockArrears = true,
                 )
             val issuedAccountId = accountRepo.ensureSystemAccount(cmd.tenantId, AccountKind.ISSUED)
 
@@ -415,13 +520,17 @@ class LedgerEngine(
         val qtyActual = quantityActual ?: res.quantity
         val actualAmt = Math.multiplyExact(qtyActual, res.unitPrice)
         val fromHold = minOf(actualAmt, res.amount)
-        val releaseAmt = Math.subtractExact(res.amount, fromHold)
+        // Lots are consumed before held Arrears, and held Arrears are released before lots
+        val lotsUsed = minOf(fromHold, res.lotHeld)
+        val arrearsUsed = Math.subtractExact(fromHold, lotsUsed)
+        val lotRelease = Math.subtractExact(res.lotHeld, lotsUsed)
+        val arrearsRelease = Math.subtractExact(res.arrearsHeld, arrearsUsed)
         val overflow = Math.subtractExact(actualAmt, fromHold)
         val holds = reservationRepo.findLotHolds(res.id)
         val lockedLots = lotRepo.lockLotsById(holds.map { it.lotId })
 
         // Release excess in reverse hold_order (latest-expiring lot first)
-        val releaseOutcome = releaseLotHolds(holds.asReversed(), lockedLots, releaseAmt)
+        val releaseOutcome = releaseLotHolds(holds.asReversed(), lockedLots, lotRelease)
         val consumptions = consumeRemainingHolds(holds, lockedLots, releaseOutcome.releasedByLot)
         val heldRecognized = consumptions.sumOf { it.revenueMinor }
 
@@ -432,27 +541,47 @@ class LedgerEngine(
         if (releaseOutcome.returnedToWallet > 0L) {
             accountRepo.updateBalance(accounts.walletId, walletBalance)
         }
+        var arrearsBalance = accounts.requireArrearsBalance()
+        if (arrearsRelease > 0L) {
+            arrearsBalance = Math.addExact(arrearsBalance, arrearsRelease)
+            accountRepo.updateBalance(accounts.requireArrearsId(), arrearsBalance)
+        }
+
+        val commitTxnId =
+            if (res.amount > 0L) journalRepo.insertTxn(res.tenantId, TxnType.COMMIT, refId = res.id.toString()) else null
+        if (arrearsUsed > 0L) {
+            // Held Arrears that were actually used become a real debt, still bound by the reserve-time limit (I10b)
+            lotRepo.insertArrearsItem(
+                txnId = checkNotNull(commitTxnId),
+                tenantId = res.tenantId,
+                customerId = res.customerId,
+                feature = res.feature,
+                amount = arrearsUsed,
+                reason = ArrearsReason.SHORTFALL,
+                occurredAt = occurredAt,
+                shortfallLimit = res.shortfallLimit,
+                owedBefore = res.arrearsOwedBefore,
+            )
+        }
 
         // Usage beyond the reservation: Wallet first, then the shortfall limit, then the overrun policy (ADR-0008)
         val split =
             if (overflow > 0L) {
                 walletBalance = Math.subtractExact(walletBalance, expireOverdueLots(res.tenantId, res.customerId, accounts.walletId))
-                splitCharge(res.tenantId, res.customerId, walletBalance, overflow, coverage)
+                splitCharge(res.tenantId, res.customerId, walletBalance, overflow, coverage, excludeReservationId = res.id)
             } else {
                 ChargeSplit.NONE
             }
 
-        val commitTxnId =
-            if (res.amount > 0L) {
-                recordCommitJournal(res, accounts, fromHold, split.collected, releaseOutcome, consumptions)
-            } else {
-                null
-            }
+        if (commitTxnId != null) {
+            recordCommitJournal(commitTxnId, res, accounts, fromHold, split.collected, releaseOutcome, arrearsRelease, consumptions)
+        }
         val applied =
             applyCharge(
                 target = ChargeTarget(res.tenantId, res.customerId, res.feature, occurredAt, commitTxnId, res.id),
                 accounts = accounts,
                 currentWallet = walletBalance,
+                currentArrears = arrearsBalance,
                 split = split,
             )
 
@@ -462,15 +591,26 @@ class LedgerEngine(
         return CommitResult(
             txnId = commitTxnId,
             committedAmount = LedgerAmount(charged),
-            releasedAmount = LedgerAmount(releaseAmt),
+            releasedAmount = LedgerAmount(Math.addExact(lotRelease, arrearsRelease)),
             recognizedMinor = Math.addExact(heldRecognized, applied.recognizedMinor),
             walletBalance = LedgerAmount(Math.subtractExact(walletBalance, split.fromWallet)),
             overflowFromWallet = LedgerAmount(split.fromWallet),
-            addedToArrears = LedgerAmount(split.toArrears),
+            addedToArrears = LedgerAmount(Math.addExact(arrearsUsed, split.toArrears)),
             uncollected = LedgerAmount(split.uncollected),
             arrearsBalance = LedgerAmount(applied.arrearsBalance),
         )
     }
+
+    /** Non-outage Arrears the customer owes or has on hold; this is what the shortfall limit caps. */
+    private fun nonOutageArrearsOwed(
+        tenantId: UUID,
+        customerId: String,
+        excludeReservationId: UUID?,
+    ): Long =
+        Math.addExact(
+            lotRepo.sumOutstandingNonOutageArrears(tenantId, customerId),
+            reservationRepo.sumHeldArrears(tenantId, customerId, excludeReservationId),
+        )
 
     /** Splits a charge into Wallet, Arrears by reason, and uncollected usage without touching any row. */
     private fun splitCharge(
@@ -479,6 +619,7 @@ class LedgerEngine(
         currentWallet: Long,
         required: Long,
         coverage: ShortfallCoverage,
+        excludeReservationId: UUID? = null,
     ): ChargeSplit {
         val fromWallet = minOf(maxOf(currentWallet, 0L), required)
         var rest = Math.subtractExact(required, fromWallet)
@@ -486,7 +627,7 @@ class LedgerEngine(
         if (coverage.offline) return ChargeSplit(fromWallet, listOf(ArrearsReason.OUTAGE to rest), 0L)
 
         val items = mutableListOf<Pair<ArrearsReason, Long>>()
-        val outstanding = lotRepo.sumOutstandingNonOutageArrears(tenantId, customerId)
+        val outstanding = nonOutageArrearsOwed(tenantId, customerId, excludeReservationId)
         val headroom = maxOf(0L, Math.subtractExact(coverage.shortfallLimit, outstanding))
         val shortfall = minOf(rest, headroom)
         if (shortfall > 0L) {
@@ -497,7 +638,7 @@ class LedgerEngine(
             items += ArrearsReason.OVERRUN to rest
             rest = 0L
         }
-        return ChargeSplit(fromWallet, items, rest)
+        return ChargeSplit(fromWallet, items, rest, shortfallLimit = coverage.shortfallLimit, owedBefore = outstanding)
     }
 
     /** Applies a [ChargeSplit]: consumes Wallet lots FIFO, books Arrears items, and records uncollected usage. */
@@ -505,6 +646,7 @@ class LedgerEngine(
         target: ChargeTarget,
         accounts: LockedCustomerAccounts,
         currentWallet: Long,
+        currentArrears: Long,
         split: ChargeSplit,
     ): AppliedCharge {
         val recognized =
@@ -513,7 +655,7 @@ class LedgerEngine(
             } else {
                 0L
             }
-        var arrearsBalance = accounts.requireArrearsBalance()
+        var arrearsBalance = currentArrears
         if (split.toArrears > 0L) {
             val txnId = checkNotNull(target.txnId) { "Arrears require a journal transaction" }
             arrearsBalance = Math.subtractExact(arrearsBalance, split.toArrears)
@@ -521,7 +663,18 @@ class LedgerEngine(
             accountRepo.updateBalance(arrearsId, arrearsBalance)
             journalRepo.insertEntry(txnId, arrearsId, -split.toArrears)
             for ((reason, amount) in split.arrears) {
-                lotRepo.insertArrearsItem(txnId, target.tenantId, target.customerId, target.feature, amount, reason, target.occurredAt)
+                val isShortfall = reason == ArrearsReason.SHORTFALL
+                lotRepo.insertArrearsItem(
+                    txnId = txnId,
+                    tenantId = target.tenantId,
+                    customerId = target.customerId,
+                    feature = target.feature,
+                    amount = amount,
+                    reason = reason,
+                    occurredAt = target.occurredAt,
+                    shortfallLimit = if (isShortfall) split.shortfallLimit else null,
+                    owedBefore = if (isShortfall) split.owedBefore else null,
+                )
             }
         }
         if (split.uncollected > 0L) {
@@ -592,15 +745,16 @@ class LedgerEngine(
     }
 
     private fun recordCommitJournal(
+        txnId: UUID,
         res: ReservationRow,
         accounts: LockedCustomerAccounts,
         fromHold: Long,
         overflowCollected: Long,
         releaseOutcome: HoldReleaseOutcome,
+        arrearsReleased: Long,
         consumptions: List<ConsumedLotSlice>,
-    ): UUID {
+    ) {
         val tenantId = res.tenantId
-        val txnId = journalRepo.insertTxn(tenantId, TxnType.COMMIT, refId = res.id.toString())
         journalRepo.insertEntry(txnId, accounts.requireHoldId(), -res.amount)
         val consumedTotal = Math.addExact(fromHold, overflowCollected)
         if (consumedTotal > 0L) {
@@ -614,23 +768,28 @@ class LedgerEngine(
             val expiredAccountId = accountRepo.ensureSystemAccount(tenantId, AccountKind.EXPIRED)
             journalRepo.insertEntry(txnId, expiredAccountId, releaseOutcome.expiredAmount)
         }
+        if (arrearsReleased > 0L) {
+            journalRepo.insertEntry(txnId, accounts.requireArrearsId(), arrearsReleased)
+        }
         for (slice in consumptions) {
             lotRepo.insertConsumption(
                 LotConsumptionInsert(txnId, slice.lotId, res.feature, slice.usedMicros, slice.revenueMinor),
             )
         }
-        return txnId
     }
 
     private fun recordReleaseJournal(
         tenantId: UUID,
         reservationId: UUID,
         accounts: LockedCustomerAccounts,
-        reservedAmount: Long,
+        res: ReservationRow,
         releaseOutcome: HoldReleaseOutcome,
     ): UUID {
         val txnId = journalRepo.insertTxn(tenantId, TxnType.RELEASE, refId = reservationId.toString())
-        journalRepo.insertEntry(txnId, accounts.requireHoldId(), -reservedAmount)
+        journalRepo.insertEntry(txnId, accounts.requireHoldId(), -res.amount)
+        if (res.arrearsHeld > 0L) {
+            journalRepo.insertEntry(txnId, accounts.requireArrearsId(), res.arrearsHeld)
+        }
         if (releaseOutcome.returnedToWallet > 0L) {
             journalRepo.insertEntry(txnId, accounts.walletId, releaseOutcome.returnedToWallet)
         }
@@ -787,27 +946,12 @@ class LedgerEngine(
         val walletAfterAdd = Math.addExact(accounts.walletBalance, amt)
         accountRepo.updateBalance(accounts.walletId, walletAfterAdd)
 
-        val settlement =
-            settleArrearsIfEligible(
-                settleArrearsFirst = cmd.settleArrearsFirst,
-                ctx =
-                    SettlementContext(
-                        tenantId = cmd.tenantId,
-                        customerId = cmd.customerId,
-                        accounts = accounts,
-                        walletBalance = walletAfterAdd,
-                        lotId = lotId,
-                        lotGrantedMicros = amt,
-                        lotPaidMinor = cmd.paidMinor,
-                    ),
-            )
-
+        // Adjustments correct or gift units and never settle Arrears (ADR-0008); payments use settleManually.
         return AdjustResult(
             txnId = txnId,
             createdLotId = lotId,
-            settledArrears = LedgerAmount(settlement.settledMicros),
-            walletBalance = LedgerAmount(settlement.walletBalance),
-            arrearsBalance = LedgerAmount(settlement.arrearsBalance),
+            walletBalance = LedgerAmount(walletAfterAdd),
+            arrearsBalance = LedgerAmount(accounts.requireArrearsBalance()),
         )
     }
 
@@ -838,13 +982,11 @@ class LedgerEngine(
         journalRepo.insertEntry(txnId, accounts.walletId, -mag)
         journalRepo.insertEntry(txnId, issuedAccountId, mag)
 
-        val currentArrears = accounts.arrearsBalance ?: 0L
         return AdjustResult(
             txnId = txnId,
             createdLotId = null,
-            settledArrears = LedgerAmount.ZERO,
             walletBalance = LedgerAmount(newWallet),
-            arrearsBalance = LedgerAmount(currentArrears),
+            arrearsBalance = LedgerAmount(accounts.requireArrearsBalance()),
         )
     }
 
@@ -944,6 +1086,8 @@ class LedgerEngine(
         val fromWallet: Long,
         val arrears: List<Pair<ArrearsReason, Long>>,
         val uncollected: Long,
+        val shortfallLimit: Long? = null,
+        val owedBefore: Long? = null,
     ) {
         val toArrears: Long = arrears.sumOf { it.second }
         val collected: Long = Math.addExact(fromWallet, toArrears)

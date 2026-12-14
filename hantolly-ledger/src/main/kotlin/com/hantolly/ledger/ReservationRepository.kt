@@ -1,8 +1,10 @@
 package com.hantolly.ledger
 
+import org.springframework.jdbc.core.SqlParameterValue
 import org.springframework.jdbc.core.simple.JdbcClient
 import java.sql.ResultSet
 import java.sql.Timestamp
+import java.sql.Types
 import java.time.Instant
 import java.time.OffsetDateTime
 import java.time.ZoneOffset
@@ -17,7 +19,13 @@ internal data class ReservationRow(
     val unitPrice: Long,
     val amount: Long,
     val status: ReservationStatus,
-)
+    /** Part of [amount] held from Arrears (within the shortfall limit) rather than from lots. */
+    val arrearsHeld: Long = 0L,
+    val shortfallLimit: Long? = null,
+    val arrearsOwedBefore: Long? = null,
+) {
+    val lotHeld: Long get() = amount - arrearsHeld
+}
 
 internal data class LotHoldRow(
     val lotId: UUID,
@@ -36,6 +44,9 @@ internal data class ReservationInsertSpec(
     val unitPrice: Long,
     val amount: Long,
     val expiresAt: Instant,
+    val arrearsHeld: Long = 0L,
+    val shortfallLimit: Long? = null,
+    val arrearsOwedBefore: Long? = null,
 )
 
 internal class ReservationRepository(
@@ -54,9 +65,11 @@ internal class ReservationRepository(
             .sql(
                 """
                 INSERT INTO reservation (
-                  id, tenant_id, customer_id, feature, idem_key, quantity, price_from, unit_price, amount, status, expires_at
+                  id, tenant_id, customer_id, feature, idem_key, quantity, price_from, unit_price, amount, status, expires_at,
+                  arrears_held, shortfall_limit, arrears_owed_before
                 ) VALUES (
-                  :id, :tenantId, :customerId, :feature, :idemKey, :quantity, :priceFrom, :unitPrice, :amount, 'HELD', :expiresAt
+                  :id, :tenantId, :customerId, :feature, :idemKey, :quantity, :priceFrom, :unitPrice, :amount, 'HELD', :expiresAt,
+                  :arrearsHeld, :shortfallLimit, :owedBefore
                 )
                 """.trimIndent(),
             ).param("id", spec.id)
@@ -69,8 +82,31 @@ internal class ReservationRepository(
             .param("unitPrice", spec.unitPrice)
             .param("amount", spec.amount)
             .param("expiresAt", OffsetDateTime.ofInstant(spec.expiresAt, ZoneOffset.UTC))
+            .param("arrearsHeld", spec.arrearsHeld)
+            .param("shortfallLimit", SqlParameterValue(Types.BIGINT, spec.shortfallLimit))
+            .param("owedBefore", SqlParameterValue(Types.BIGINT, spec.arrearsOwedBefore))
             .update()
     }
+
+    /** Arrears currently held by this customer's open reservations; they count toward the shortfall limit. */
+    fun sumHeldArrears(
+        tenantId: UUID,
+        customerId: String,
+        excludeReservationId: UUID? = null,
+    ): Long =
+        jdbc
+            .sql(
+                """
+                SELECT COALESCE(SUM(arrears_held), 0)
+                  FROM reservation
+                 WHERE tenant_id = :tenantId AND customer_id = :customerId AND status = 'HELD'
+                   AND (CAST(:excludeId AS uuid) IS NULL OR id <> :excludeId)
+                """.trimIndent(),
+            ).param("tenantId", tenantId)
+            .param("customerId", customerId)
+            .param("excludeId", SqlParameterValue(Types.OTHER, excludeReservationId))
+            .query(Long::class.java)
+            .single()
 
     fun findCustomerId(
         tenantId: UUID,
@@ -91,7 +127,8 @@ internal class ReservationRepository(
         jdbc
             .sql(
                 """
-                SELECT id, tenant_id, customer_id, feature, quantity, unit_price, amount, status
+                SELECT id, tenant_id, customer_id, feature, quantity, unit_price, amount, status,
+                       arrears_held, shortfall_limit, arrears_owed_before
                   FROM reservation
                  WHERE id = :id AND tenant_id = :tenantId
                  FOR UPDATE
@@ -109,7 +146,8 @@ internal class ReservationRepository(
         jdbc
             .sql(
                 """
-                SELECT id, tenant_id, customer_id, feature, quantity, unit_price, amount, status
+                SELECT id, tenant_id, customer_id, feature, quantity, unit_price, amount, status,
+                       arrears_held, shortfall_limit, arrears_owed_before
                   FROM reservation
                  WHERE tenant_id = :tenantId AND customer_id = :customerId AND idem_key = :originKey
                  FOR UPDATE
@@ -188,5 +226,8 @@ internal class ReservationRepository(
             unitPrice = rs.getLong("unit_price"),
             amount = rs.getLong("amount"),
             status = ReservationStatus.valueOf(rs.getString("status")),
+            arrearsHeld = rs.getLong("arrears_held"),
+            shortfallLimit = (rs.getObject("shortfall_limit") as? Number)?.toLong(),
+            arrearsOwedBefore = (rs.getObject("arrears_owed_before") as? Number)?.toLong(),
         )
 }
