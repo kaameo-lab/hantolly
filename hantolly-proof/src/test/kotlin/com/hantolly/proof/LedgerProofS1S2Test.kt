@@ -106,6 +106,7 @@ class LedgerProofS1S2Test {
                 paidMinor = 9_900L,
                 sourceType = LotSourceType.SUBSCRIPTION,
                 sourceRef = "sub_s1",
+                settleArrearsFirst = true,
             ),
         )
         val price =
@@ -196,6 +197,7 @@ class LedgerProofS1S2Test {
                 paidMinor = uniqueRequests * 100L,
                 sourceType = LotSourceType.TOPUP,
                 sourceRef = "topup_s2",
+                settleArrearsFirst = true,
             ),
         )
         val price =
@@ -296,6 +298,7 @@ class LedgerProofS1S2Test {
                 amount = LedgerAmount(10_000L),
                 paidMinor = 100L,
                 sourceType = LotSourceType.TOPUP,
+                settleArrearsFirst = true,
             ),
         )
         val afterGrantExec =
@@ -341,6 +344,7 @@ class LedgerProofS1S2Test {
                     paidMinor = 60L,
                     expiresAt = now.plus(1, ChronoUnit.HOURS),
                     sourceType = LotSourceType.SUBSCRIPTION,
+                    settleArrearsFirst = true,
                 ),
             )
         val lotLater =
@@ -352,6 +356,7 @@ class LedgerProofS1S2Test {
                     paidMinor = 100L,
                     expiresAt = now.plus(30, ChronoUnit.DAYS),
                     sourceType = LotSourceType.TOPUP,
+                    settleArrearsFirst = true,
                 ),
             )
 
@@ -399,6 +404,7 @@ class LedgerProofS1S2Test {
                 paidMinor = 1_000L,
                 expiresAt = now.minus(5, ChronoUnit.SECONDS),
                 sourceType = LotSourceType.PROMO,
+                settleArrearsFirst = true,
             ),
         )
         assertFailsWith<InsufficientBalanceException> {
@@ -428,6 +434,7 @@ class LedgerProofS1S2Test {
                     amount = LedgerAmount(10_000L),
                     paidMinor = 100L,
                     sourceType = LotSourceType.TOPUP,
+                    settleArrearsFirst = true,
                 ),
             )
 

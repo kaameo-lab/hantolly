@@ -109,6 +109,7 @@ class LedgerProofWeek2Test {
                     expiresAt = expiryBoundary,
                     sourceType = LotSourceType.SUBSCRIPTION,
                     sourceRef = "s6_short_$idx",
+                    settleArrearsFirst = true,
                 ),
             )
         }
@@ -121,6 +122,7 @@ class LedgerProofWeek2Test {
                 expiresAt = Instant.now().plus(90, ChronoUnit.DAYS),
                 sourceType = LotSourceType.TOPUP,
                 sourceRef = "s6_long",
+                settleArrearsFirst = true,
             ),
         )
 
@@ -217,6 +219,7 @@ class LedgerProofWeek2Test {
                 amount = LedgerAmount(5_000L),
                 paidMinor = 50L,
                 sourceType = LotSourceType.TOPUP,
+                settleArrearsFirst = true,
             ),
         )
 
@@ -271,6 +274,7 @@ class LedgerProofWeek2Test {
                     amount = LedgerAmount(8_000L),
                     paidMinor = 80L,
                     sourceType = LotSourceType.TOPUP,
+                    settleArrearsFirst = true,
                 ),
             )
         assertEquals(LedgerAmount(8_000L), g1.settledArrears)
@@ -287,6 +291,7 @@ class LedgerProofWeek2Test {
                     amount = LedgerAmount(20_000L),
                     paidMinor = 200L,
                     sourceType = LotSourceType.TOPUP,
+                    settleArrearsFirst = true,
                 ),
             )
         assertEquals(LedgerAmount(7_000L), g2.settledArrears)
@@ -383,6 +388,7 @@ class LedgerProofWeek2Test {
                     amount = LedgerAmount(1_000_000L),
                     paidMinor = 10_000L,
                     sourceType = LotSourceType.TOPUP,
+                    settleArrearsFirst = true,
                 ),
             )
         ledger.debit(
@@ -436,6 +442,7 @@ class LedgerProofWeek2Test {
                     paidMinor = 1_000L,
                     expiresAt = Instant.now().minus(10, ChronoUnit.DAYS),
                     sourceType = LotSourceType.TOPUP,
+                    settleArrearsFirst = true,
                 ),
             )
         // AVAILABLE refund on an expired lot must fail
@@ -477,6 +484,7 @@ class LedgerProofWeek2Test {
                     paidMinor = 1_000L,
                     expiresAt = Instant.now().minus(365L * 5 + 10, ChronoUnit.DAYS),
                     sourceType = LotSourceType.TOPUP,
+                    settleArrearsFirst = true,
                 ),
             )
         assertFailsWith<RefundWindowExpiredException> {
@@ -512,6 +520,7 @@ class LedgerProofWeek2Test {
                     delta = LedgerAmount(20_000L),
                     actor = "ops_admin",
                     reason = "goodwill adjustment",
+                    settleArrearsFirst = true,
                 ),
             )
         assertNotNull(posAdj.createdLotId)
@@ -527,6 +536,7 @@ class LedgerProofWeek2Test {
                     delta = LedgerAmount(-4_000L),
                     actor = "ops_admin",
                     reason = "clawback adjustment",
+                    settleArrearsFirst = true,
                 ),
             )
         assertNull(negAdj.createdLotId)
@@ -548,6 +558,7 @@ class LedgerProofWeek2Test {
                 paidMinor = 500L,
                 expiresAt = Instant.now().plus(25, ChronoUnit.DAYS), // D30
                 sourceType = LotSourceType.TOPUP,
+                settleArrearsFirst = true,
             ),
         )
         ledger.grant(
@@ -558,6 +569,7 @@ class LedgerProofWeek2Test {
                 paidMinor = 500L,
                 expiresAt = Instant.now().plus(5, ChronoUnit.DAYS), // D7
                 sourceType = LotSourceType.TOPUP,
+                settleArrearsFirst = true,
             ),
         )
         ledger.grant(
@@ -568,6 +580,7 @@ class LedgerProofWeek2Test {
                 paidMinor = 500L,
                 expiresAt = Instant.now().plus(12, ChronoUnit.HOURS), // D1
                 sourceType = LotSourceType.TOPUP,
+                settleArrearsFirst = true,
             ),
         )
         // Promo lot (paidMinor = 0) and already-expired lot must NOT emit notices
@@ -579,6 +592,7 @@ class LedgerProofWeek2Test {
                 paidMinor = 0L,
                 expiresAt = Instant.now().plus(12, ChronoUnit.HOURS),
                 sourceType = LotSourceType.PROMO,
+                settleArrearsFirst = true,
             ),
         )
         ledger.grant(
@@ -589,6 +603,7 @@ class LedgerProofWeek2Test {
                 paidMinor = 500L,
                 expiresAt = Instant.now().minus(1, ChronoUnit.HOURS),
                 sourceType = LotSourceType.TOPUP,
+                settleArrearsFirst = true,
             ),
         )
 
@@ -651,6 +666,7 @@ class LedgerProofWeek2Test {
                 paidMinor = 200L,
                 expiresAt = Instant.now().plus(12, ChronoUnit.HOURS),
                 sourceType = LotSourceType.TOPUP,
+                settleArrearsFirst = true,
             ),
         )
         val storedCustomer =
