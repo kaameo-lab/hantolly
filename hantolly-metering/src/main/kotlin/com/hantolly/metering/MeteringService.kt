@@ -318,7 +318,7 @@ class MeteringService(
             "memberId" to memberId,
             "tags" to tags.toSortedMap(),
             "quantity" to quantity,
-            // Explicit key names keep stored idempotency hashes stable when model fields are renamed.
+            // The request hash is persisted, so its JSON shape is spelled out here instead of following model classes.
             "usage" to
                 usage.map {
                     linkedMapOf(
@@ -328,7 +328,7 @@ class MeteringService(
                         "outputTokens" to it.outputTokens,
                         "cacheReadTokens" to it.cacheReadTokens,
                         "cacheWriteTokens" to it.cacheWriteTokens,
-                        "reportedCostUsdMicro" to it.reportedCostUsd?.micros,
+                        "reportedCostUsdMicros" to it.reportedCostUsd?.micros,
                     )
                 },
             "occurredAt" to occurredAt?.toString(),
@@ -342,7 +342,7 @@ class MeteringService(
         val cacheReadTokens: Long,
         val cacheWriteTokens: Long,
         val ratedCreditsMicros: Long,
-        val costUsdMicro: Long,
+        val costUsdMicros: Long,
         val costSource: CostSource,
         val modelPriceEffectiveFrom: Instant?,
     ) {
@@ -355,7 +355,7 @@ class MeteringService(
                 cacheReadTokens = cacheReadTokens,
                 cacheWriteTokens = cacheWriteTokens,
                 ratedCredits = LedgerAmount(ratedCreditsMicros),
-                costUsd = UsdMicros(costUsdMicro),
+                costUsd = UsdMicros(costUsdMicros),
                 costSource = costSource,
                 modelPriceEffectiveFrom = modelPriceEffectiveFrom,
             )
@@ -369,7 +369,7 @@ class MeteringService(
         val ratedCreditsMicros: Long,
         val priceEffectiveFrom: Instant,
         val estRevenueMinor: Long,
-        val totalCostUsdMicro: Long,
+        val totalCostUsdMicros: Long,
         val unpricedCalls: Int,
         val nodes: List<StoredRatedNode>,
     ) {
@@ -382,7 +382,7 @@ class MeteringService(
                 ratedCredits = LedgerAmount(ratedCreditsMicros),
                 priceEffectiveFrom = priceEffectiveFrom,
                 estRevenueMinor = estRevenueMinor,
-                totalCostUsd = UsdMicros(totalCostUsdMicro),
+                totalCostUsd = UsdMicros(totalCostUsdMicros),
                 unpricedCalls = unpricedCalls,
                 nodes = nodes.map { it.toRatedNode() },
                 replayed = replayed,
@@ -409,7 +409,7 @@ class MeteringService(
                     ratedCreditsMicros = ratedCreditsMicros,
                     priceEffectiveFrom = priceEffectiveFrom,
                     estRevenueMinor = estRevenueMinor,
-                    totalCostUsdMicro = totalCostUsd.micros,
+                    totalCostUsdMicros = totalCostUsd.micros,
                     unpricedCalls = unpricedCalls,
                     nodes =
                         nodes.map {
@@ -421,7 +421,7 @@ class MeteringService(
                                 cacheReadTokens = it.cacheReadTokens,
                                 cacheWriteTokens = it.cacheWriteTokens,
                                 ratedCreditsMicros = it.ratedCredits.micros,
-                                costUsdMicro = it.costUsd.micros,
+                                costUsdMicros = it.costUsd.micros,
                                 costSource = it.costSource,
                                 modelPriceEffectiveFrom = it.modelPriceEffectiveFrom,
                             )
