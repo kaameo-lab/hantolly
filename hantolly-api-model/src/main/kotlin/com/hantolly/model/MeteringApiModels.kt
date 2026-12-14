@@ -206,10 +206,13 @@ data class MarginRowResponse(
     val estRevenueMinor: Long?,
     val costUsd: String,
     val unpricedCalls: Long,
-    /** LLM cost in tenant-currency minor units at the Display Exchange Rate in effect for each request; null if any priced call has no rate. */
-    val costMinor: Long? = null,
-    /** estRevenueMinor - costMinor; null when either side is unknown. */
-    val marginMinor: Long? = null,
+    /**
+     * LLM cost in tenant-currency minor units as a decimal string (fractions allowed, up to 6 places), converted at the
+     * Display Exchange Rate in effect for each request; null if any priced call has no rate.
+     */
+    val costMinor: String? = null,
+    /** estRevenueMinor - costMinor as a decimal string; null when either side is unknown. */
+    val marginMinor: String? = null,
     /** Priced LLM calls with no Display Exchange Rate in effect when they occurred. */
     val unconvertedCalls: Long = 0,
 )
