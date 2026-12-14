@@ -3,12 +3,12 @@ package com.hantolly.api.error
 import com.hantolly.api.auth.ForbiddenScopeException
 import com.hantolly.api.auth.MissingIdempotencyKeyException
 import com.hantolly.api.auth.UnauthorizedException
-import com.hantolly.ledger.IdempotencyConflictException
 import com.hantolly.ledger.InsufficientBalanceException
-import com.hantolly.ledger.PriceNotFoundException
+import com.hantolly.metering.IdempotencyConflictException
 import com.hantolly.metering.InvalidMarginQueryException
 import com.hantolly.metering.InvalidPricingRuleException
 import com.hantolly.metering.ModelRateNotFoundException
+import com.hantolly.metering.PriceNotFoundException
 import com.hantolly.model.ErrorCode
 import jakarta.servlet.http.HttpServletRequest
 import org.springframework.http.HttpHeaders

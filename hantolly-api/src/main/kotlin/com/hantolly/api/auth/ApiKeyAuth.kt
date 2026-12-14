@@ -1,7 +1,7 @@
 package com.hantolly.api.auth
 
 import com.hantolly.api.error.ProblemDetails
-import com.hantolly.ledger.UuidV7
+import com.hantolly.core.UuidV7
 import com.hantolly.metering.IdempotencyHasher
 import com.hantolly.model.ErrorCode
 import jakarta.servlet.FilterChain

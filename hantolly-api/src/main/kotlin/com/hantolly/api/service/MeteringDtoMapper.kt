@@ -1,6 +1,6 @@
 package com.hantolly.api.service
 
-import com.hantolly.ledger.LedgerAmount
+import com.hantolly.core.LedgerAmount
 import com.hantolly.metering.LlmUsageEventInput
 import com.hantolly.metering.MarginRow
 import com.hantolly.metering.RatedNode

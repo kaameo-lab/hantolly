@@ -1,6 +1,6 @@
 package com.hantolly.api.service
 
-import com.hantolly.ledger.LedgerAmount
+import com.hantolly.core.LedgerAmount
 import com.hantolly.metering.InvalidPricingRuleException
 import com.hantolly.metering.MeteringService
 import com.hantolly.metering.ModelPriceVersion

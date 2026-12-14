@@ -2,7 +2,7 @@ package com.hantolly.api
 
 import com.hantolly.api.auth.ApiKeyScope
 import com.hantolly.api.auth.TenantApiKeyRepository
-import com.hantolly.ledger.UuidV7
+import com.hantolly.core.UuidV7
 import com.hantolly.model.MarginQueryResponse
 import com.hantolly.model.UsageReportResponse
 import org.junit.jupiter.api.BeforeEach
