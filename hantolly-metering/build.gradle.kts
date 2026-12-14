@@ -11,7 +11,7 @@ dependencyManagement {
 }
 
 dependencies {
-    api(project(":hantolly-ledger"))
+    api(project(":hantolly-core"))
     implementation(libs.spring.jdbc)
     implementation(libs.spring.tx)
     implementation(libs.jackson.module.kotlin)

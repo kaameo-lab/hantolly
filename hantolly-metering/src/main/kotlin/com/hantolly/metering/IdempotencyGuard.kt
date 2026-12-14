@@ -1,6 +1,5 @@
 package com.hantolly.metering
 
-import com.hantolly.ledger.IdempotencyConflictException
 import org.springframework.jdbc.core.simple.JdbcClient
 import org.springframework.transaction.PlatformTransactionManager
 import org.springframework.transaction.TransactionDefinition

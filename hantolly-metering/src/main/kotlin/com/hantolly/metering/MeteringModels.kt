@@ -1,6 +1,6 @@
 package com.hantolly.metering
 
-import com.hantolly.ledger.LedgerAmount
+import com.hantolly.core.LedgerAmount
 import java.math.BigDecimal
 import java.time.Instant
 import java.util.UUID

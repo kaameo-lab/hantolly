@@ -1,6 +1,6 @@
 package com.hantolly.metering
 
-import com.hantolly.ledger.LedgerAmount
+import com.hantolly.core.LedgerAmount
 import org.springframework.jdbc.core.SqlParameterValue
 import org.springframework.jdbc.core.simple.JdbcClient
 import java.sql.ResultSet

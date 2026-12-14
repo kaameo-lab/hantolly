@@ -1,7 +1,7 @@
 package com.hantolly.metering
 
-import com.hantolly.ledger.LedgerAmount
-import com.hantolly.ledger.UuidV7
+import com.hantolly.core.LedgerAmount
+import com.hantolly.core.UuidV7
 import org.springframework.jdbc.core.simple.JdbcClient
 import org.springframework.transaction.PlatformTransactionManager
 import org.springframework.transaction.TransactionDefinition

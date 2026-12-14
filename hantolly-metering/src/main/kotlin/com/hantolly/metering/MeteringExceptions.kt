@@ -4,6 +4,14 @@ open class MeteringException(
     message: String,
 ) : RuntimeException(message)
 
+class PriceNotFoundException(
+    val feature: String,
+) : MeteringException("No effective price configured for feature '$feature'")
+
+class IdempotencyConflictException(
+    val key: String,
+) : MeteringException("Idempotency key '$key' was already used with a different request")
+
 class InvalidPricingRuleException(
     message: String,
 ) : MeteringException(message)
