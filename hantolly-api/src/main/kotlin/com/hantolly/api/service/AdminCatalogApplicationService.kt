@@ -8,6 +8,7 @@ import com.hantolly.metering.PlanConfig
 import com.hantolly.metering.PricingRuleType
 import com.hantolly.metering.PricingRuleVersion
 import com.hantolly.metering.TokenCreditRate
+import com.hantolly.metering.UsdMicros
 import com.hantolly.model.CreditAmount
 import com.hantolly.model.ModelPriceResponse
 import com.hantolly.model.ModelPriceUpsertRequest
@@ -100,19 +101,19 @@ class AdminCatalogApplicationService(
                 price =
                     ModelPriceVersion(
                         model = model,
-                        inputUsdMicroPer1m = UsdMicroAmount.parse(body.inputUsdPer1m).micros,
-                        outputUsdMicroPer1m = UsdMicroAmount.parse(body.outputUsdPer1m).micros,
-                        cacheReadUsdMicroPer1m = UsdMicroAmount.parse(body.cacheReadUsdPer1m).micros,
-                        cacheWriteUsdMicroPer1m = UsdMicroAmount.parse(body.cacheWriteUsdPer1m).micros,
+                        inputUsdPer1m = UsdMicros(UsdMicroAmount.parse(body.inputUsdPer1m).micros),
+                        outputUsdPer1m = UsdMicros(UsdMicroAmount.parse(body.outputUsdPer1m).micros),
+                        cacheReadUsdPer1m = UsdMicros(UsdMicroAmount.parse(body.cacheReadUsdPer1m).micros),
+                        cacheWriteUsdPer1m = UsdMicros(UsdMicroAmount.parse(body.cacheWriteUsdPer1m).micros),
                         effectiveFrom = body.effectiveFrom.toInstant(),
                     ),
             )
         return ModelPriceResponse(
             model = saved.model,
-            inputUsdPer1m = UsdMicroAmount(saved.inputUsdMicroPer1m).toDecimalString(),
-            outputUsdPer1m = UsdMicroAmount(saved.outputUsdMicroPer1m).toDecimalString(),
-            cacheReadUsdPer1m = UsdMicroAmount(saved.cacheReadUsdMicroPer1m).toDecimalString(),
-            cacheWriteUsdPer1m = UsdMicroAmount(saved.cacheWriteUsdMicroPer1m).toDecimalString(),
+            inputUsdPer1m = UsdMicroAmount(saved.inputUsdPer1m.micros).toDecimalString(),
+            outputUsdPer1m = UsdMicroAmount(saved.outputUsdPer1m.micros).toDecimalString(),
+            cacheReadUsdPer1m = UsdMicroAmount(saved.cacheReadUsdPer1m.micros).toDecimalString(),
+            cacheWriteUsdPer1m = UsdMicroAmount(saved.cacheWriteUsdPer1m.micros).toDecimalString(),
             effectiveFrom = saved.effectiveFrom.atOffset(ZoneOffset.UTC),
         )
     }

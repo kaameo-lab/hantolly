@@ -6,6 +6,7 @@ import com.hantolly.metering.MarginRow
 import com.hantolly.metering.RatedNode
 import com.hantolly.metering.RevenueEventInput
 import com.hantolly.metering.UsageNodeInput
+import com.hantolly.metering.UsdMicros
 import com.hantolly.model.CreditAmount
 import com.hantolly.model.LlmUsageItemRequest
 import com.hantolly.model.MarginRowResponse
@@ -23,7 +24,7 @@ internal fun UsageNodeDto.toDomain(): UsageNodeInput =
         outputTokens = outputTokens,
         cacheReadTokens = cacheReadTokens,
         cacheWriteTokens = cacheWriteTokens,
-        reportedCostUsdMicro = costUsd?.let { UsdMicroAmount.parse(it).micros },
+        reportedCostUsd = costUsd?.let { UsdMicros(UsdMicroAmount.parse(it).micros) },
     )
 
 internal fun RatedNode.toResponse(): RatedNodeResponse =
@@ -31,7 +32,7 @@ internal fun RatedNode.toResponse(): RatedNodeResponse =
         node = node,
         model = model,
         credits = CreditAmount(ratedCredits.micros).toDecimalString(),
-        costUsd = UsdMicroAmount(costUsdMicro).toDecimalString(),
+        costUsd = UsdMicroAmount(costUsd.micros).toDecimalString(),
         costSource = costSource.name,
         modelPriceVersion = modelPriceEffectiveFrom?.atOffset(ZoneOffset.UTC),
     )
@@ -50,7 +51,7 @@ internal fun LlmUsageItemRequest.toDomain(): LlmUsageEventInput =
         outputTokens = outputTokens,
         cacheReadTokens = cacheReadTokens,
         cacheWriteTokens = cacheWriteTokens,
-        reportedCostUsdMicro = costUsd?.let { UsdMicroAmount.parse(it).micros },
+        reportedCostUsd = costUsd?.let { UsdMicros(UsdMicroAmount.parse(it).micros) },
         occurredAt = occurredAt?.toInstant(),
     )
 
@@ -73,6 +74,6 @@ internal fun MarginRow.toResponse(): MarginRowResponse =
         llmCalls = llmCalls,
         credits = CreditAmount(ratedCredits.micros).toDecimalString(),
         estRevenueMinor = estRevenueMinor,
-        costUsd = UsdMicroAmount(costUsdMicro).toDecimalString(),
+        costUsd = UsdMicroAmount(costUsd.micros).toDecimalString(),
         unpricedCalls = unpricedCalls,
     )

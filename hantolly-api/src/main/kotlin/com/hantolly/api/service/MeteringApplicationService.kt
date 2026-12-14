@@ -10,6 +10,7 @@ import com.hantolly.metering.MarginQuery
 import com.hantolly.metering.MeteringService
 import com.hantolly.metering.RateCommand
 import com.hantolly.metering.RecordUsageCommand
+import com.hantolly.metering.UsdMicros
 import com.hantolly.model.CreditAmount
 import com.hantolly.model.CustomerResponse
 import com.hantolly.model.CustomerUpsertRequest
@@ -81,7 +82,7 @@ class MeteringApplicationService(
             rule = PricingRuleTypeDto.valueOf(result.ruleType.name),
             credits = CreditAmount(result.ratedCredits.micros).toDecimalString(),
             priceVersion = result.priceEffectiveFrom.atOffset(ZoneOffset.UTC),
-            costUsd = UsdMicroAmount(result.totalCostUsdMicro).toDecimalString(),
+            costUsd = UsdMicroAmount(result.totalCostUsd.micros).toDecimalString(),
             unpricedCalls = result.unpricedCalls,
             nodes = result.nodes.map { it.toResponse() },
         )
@@ -115,7 +116,7 @@ class MeteringApplicationService(
             credits = CreditAmount(result.ratedCredits.micros).toDecimalString(),
             priceVersion = result.priceEffectiveFrom.atOffset(ZoneOffset.UTC),
             estRevenueMinor = result.estRevenueMinor,
-            costUsd = UsdMicroAmount(result.totalCostUsdMicro).toDecimalString(),
+            costUsd = UsdMicroAmount(result.totalCostUsd.micros).toDecimalString(),
             unpricedCalls = result.unpricedCalls,
             nodes = result.nodes.map { it.toResponse() },
         )
@@ -139,7 +140,7 @@ class MeteringApplicationService(
                     LlmUsageBatchResponse(
                         accepted = batch.accepted,
                         duplicates = batch.duplicates,
-                        totalCostUsd = UsdMicroAmount(batch.totalCostUsdMicro).toDecimalString(),
+                        totalCostUsd = UsdMicroAmount(batch.totalCostUsd.micros).toDecimalString(),
                         unpricedCalls = batch.unpricedCalls,
                     )
                 IdempotentResponse(200, objectMapper.writeValueAsString(dto))
