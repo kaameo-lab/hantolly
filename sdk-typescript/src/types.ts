@@ -137,10 +137,10 @@ export interface MarginRowResponse {
   estRevenueMinor: number | null;
   costUsd: string;
   unpricedCalls: number;
-  /** LLM cost in tenant-currency minor units at the display exchange rate; null if any priced call has no rate. */
-  costMinor: number | null;
-  /** estRevenueMinor - costMinor; null when either side is unknown. */
-  marginMinor: number | null;
+  /** LLM cost in tenant-currency minor units as a decimal string (fractions allowed); null if any priced call has no rate. */
+  costMinor: string | null;
+  /** estRevenueMinor - costMinor as a decimal string; null when either side is unknown. */
+  marginMinor: string | null;
   /** Priced LLM calls with no display exchange rate in effect when they occurred. */
   unconvertedCalls: number;
 }
