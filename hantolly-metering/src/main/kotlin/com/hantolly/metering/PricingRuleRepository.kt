@@ -1,86 +1,61 @@
 package com.hantolly.metering
 
 import com.hantolly.core.LedgerAmount
-import org.springframework.jdbc.core.simple.JdbcClient
-import java.sql.ResultSet
+import com.hantolly.schema.jooq.tables.records.PriceBookRecord
+import com.hantolly.schema.jooq.tables.references.PRICE_BOOK
+import org.jooq.DSLContext
+import org.jooq.JSONB
+import org.jooq.impl.DSL
 import java.time.Instant
-import java.time.OffsetDateTime
-import java.time.ZoneOffset
 import java.util.UUID
 
 class PricingRuleRepository(
-    private val jdbc: JdbcClient,
+    private val dsl: DSLContext,
 ) {
     fun upsert(
         tenantId: UUID,
         rule: PricingRuleVersion,
     ): PricingRuleVersion {
-        val configJson =
+        val config =
             if (rule.ruleType == PricingRuleType.MODEL_TOKEN_RATES) {
                 MeteringJson.toJson(RuleConfigPayload(rates = rule.tokenRates.toSortedMap()))
             } else {
                 "{}"
             }
 
-        jdbc
-            .sql(
-                """
-                INSERT INTO price_book (tenant_id, feature, credits_per_unit, effective_from, rule_type, rule_config)
-                VALUES (:tenantId, :feature, :creditsPerUnit, :effectiveFrom, :ruleType, CAST(:ruleConfig AS jsonb))
-                ON CONFLICT (tenant_id, feature, effective_from)
-                DO UPDATE SET
-                  credits_per_unit = EXCLUDED.credits_per_unit,
-                  rule_type = EXCLUDED.rule_type,
-                  rule_config = EXCLUDED.rule_config
-                """.trimIndent(),
-            ).param("tenantId", tenantId)
-            .param("feature", rule.feature)
-            .param("creditsPerUnit", rule.creditsOrUnitPrice.micros)
-            .param("effectiveFrom", OffsetDateTime.ofInstant(rule.effectiveFrom, ZoneOffset.UTC))
-            .param("ruleType", rule.ruleType.name)
-            .param("ruleConfig", configJson)
-            .update()
+        dsl
+            .insertInto(PRICE_BOOK)
+            .set(PRICE_BOOK.TENANT_ID, tenantId)
+            .set(PRICE_BOOK.FEATURE, rule.feature)
+            .set(PRICE_BOOK.CREDITS_PER_UNIT, rule.creditsOrUnitPrice.micros)
+            .set(PRICE_BOOK.EFFECTIVE_FROM, rule.effectiveFrom.toUtc())
+            .set(PRICE_BOOK.RULE_TYPE, rule.ruleType.name)
+            .set(PRICE_BOOK.RULE_CONFIG, JSONB.valueOf(config))
+            .onConflict(PRICE_BOOK.TENANT_ID, PRICE_BOOK.FEATURE, PRICE_BOOK.EFFECTIVE_FROM)
+            .doUpdate()
+            .set(PRICE_BOOK.CREDITS_PER_UNIT, DSL.excluded(PRICE_BOOK.CREDITS_PER_UNIT))
+            .set(PRICE_BOOK.RULE_TYPE, DSL.excluded(PRICE_BOOK.RULE_TYPE))
+            .set(PRICE_BOOK.RULE_CONFIG, DSL.excluded(PRICE_BOOK.RULE_CONFIG))
+            .execute()
 
         return rule
     }
 
+    /** The version in effect at [at], or at the database's current time when [at] is null. */
     fun findEffective(
         tenantId: UUID,
         feature: String,
         at: Instant? = null,
     ): PricingRuleVersion {
-        val query =
-            if (at == null) {
-                jdbc
-                    .sql(
-                        """
-                        SELECT feature, credits_per_unit, effective_from, rule_type, rule_config::text AS rule_config_text
-                          FROM price_book
-                         WHERE tenant_id = :tenantId AND feature = :feature AND effective_from <= now()
-                         ORDER BY effective_from DESC
-                         LIMIT 1
-                        """.trimIndent(),
-                    ).param("tenantId", tenantId)
-                    .param("feature", feature)
-            } else {
-                jdbc
-                    .sql(
-                        """
-                        SELECT feature, credits_per_unit, effective_from, rule_type, rule_config::text AS rule_config_text
-                          FROM price_book
-                         WHERE tenant_id = :tenantId AND feature = :feature AND effective_from <= :at
-                         ORDER BY effective_from DESC
-                         LIMIT 1
-                        """.trimIndent(),
-                    ).param("tenantId", tenantId)
-                    .param("feature", feature)
-                    .param("at", OffsetDateTime.ofInstant(at, ZoneOffset.UTC))
-            }
-
-        return query
-            .query { rs, _ -> mapRow(rs) }
-            .optional()
-            .orElseThrow { PriceNotFoundException(feature) }
+        val effectiveAt = at?.let { DSL.value(it.toUtc()) } ?: DSL.currentOffsetDateTime()
+        return dsl
+            .selectFrom(PRICE_BOOK)
+            .where(PRICE_BOOK.TENANT_ID.eq(tenantId), PRICE_BOOK.FEATURE.eq(feature), PRICE_BOOK.EFFECTIVE_FROM.le(effectiveAt))
+            .orderBy(PRICE_BOOK.EFFECTIVE_FROM.desc())
+            .limit(1)
+            .fetchOne()
+            ?.toDomain()
+            ?: throw PriceNotFoundException(feature)
     }
 
     fun findExactVersion(
@@ -88,34 +63,30 @@ class PricingRuleRepository(
         feature: String,
         effectiveFrom: Instant,
     ): PricingRuleVersion =
-        jdbc
-            .sql(
-                """
-                SELECT feature, credits_per_unit, effective_from, rule_type, rule_config::text AS rule_config_text
-                  FROM price_book
-                 WHERE tenant_id = :tenantId AND feature = :feature AND effective_from = :effectiveFrom
-                """.trimIndent(),
-            ).param("tenantId", tenantId)
-            .param("feature", feature)
-            .param("effectiveFrom", OffsetDateTime.ofInstant(effectiveFrom, ZoneOffset.UTC))
-            .query { rs, _ -> mapRow(rs) }
-            .optional()
-            .orElseThrow { PriceNotFoundException(feature) }
+        dsl
+            .selectFrom(PRICE_BOOK)
+            .where(
+                PRICE_BOOK.TENANT_ID.eq(tenantId),
+                PRICE_BOOK.FEATURE.eq(feature),
+                PRICE_BOOK.EFFECTIVE_FROM.eq(effectiveFrom.toUtc()),
+            ).fetchOne()
+            ?.toDomain()
+            ?: throw PriceNotFoundException(feature)
 
-    private fun mapRow(rs: ResultSet): PricingRuleVersion {
-        val ruleType = PricingRuleType.valueOf(rs.getString("rule_type"))
-        val tokenRates =
-            if (ruleType == PricingRuleType.MODEL_TOKEN_RATES) {
-                MeteringJson.fromJson<RuleConfigPayload>(rs.getString("rule_config_text")).rates
+    private fun PriceBookRecord.toDomain(): PricingRuleVersion {
+        val type = PricingRuleType.valueOf(requireNotNull(ruleType))
+        val rates =
+            if (type == PricingRuleType.MODEL_TOKEN_RATES) {
+                MeteringJson.fromJson<RuleConfigPayload>(requireNotNull(ruleConfig).data()).rates
             } else {
                 emptyMap()
             }
         return PricingRuleVersion(
-            feature = rs.getString("feature"),
-            ruleType = ruleType,
-            creditsOrUnitPrice = LedgerAmount(rs.getLong("credits_per_unit")),
-            tokenRates = tokenRates,
-            effectiveFrom = rs.getTimestamp("effective_from").toInstant(),
+            feature = feature,
+            ruleType = type,
+            creditsOrUnitPrice = LedgerAmount(creditsPerUnit),
+            tokenRates = rates,
+            effectiveFrom = effectiveFrom.toInstant(),
         )
     }
 

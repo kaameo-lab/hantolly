@@ -1,241 +1,425 @@
 package com.hantolly.metering
 
 import com.hantolly.core.LedgerAmount
-import org.springframework.jdbc.core.SqlParameterValue
-import org.springframework.jdbc.core.simple.JdbcClient
-import java.sql.Types
+import com.hantolly.schema.jooq.tables.references.CUSTOMER
+import com.hantolly.schema.jooq.tables.references.DISPLAY_EXCHANGE_RATE
+import com.hantolly.schema.jooq.tables.references.LLM_USAGE
+import com.hantolly.schema.jooq.tables.references.REVENUE_EVENT
+import com.hantolly.schema.jooq.tables.references.USAGE_EVENT
+import org.jooq.Condition
+import org.jooq.DSLContext
+import org.jooq.Field
+import org.jooq.JSONB
+import org.jooq.Record
+import org.jooq.Table
+import org.jooq.impl.DSL
+import org.jooq.impl.SQLDataType
+import java.math.BigDecimal
 import java.time.OffsetDateTime
-import java.time.ZoneOffset
+import java.util.UUID
 
+/**
+ * Margin per group: request counts, rated credits, revenue (Estimated Revenue overridden by Revenue Events per request),
+ * USD LLM cost, and that cost converted at the Display Exchange Rate in effect when each request occurred (ADR-0007).
+ */
 class MarginQueryRepository(
-    private val jdbc: JdbcClient,
+    private val dsl: DSLContext,
 ) {
     fun query(query: MarginQuery): List<MarginRow> =
-        when (query.groupBy) {
-            MarginGroupBy.Node -> queryByNode(query)
-            MarginGroupBy.Feature -> queryByUsageEventGroup(query, "u.feature", null)
-            MarginGroupBy.Customer -> queryByUsageEventGroup(query, "u.customer_id", null)
-            MarginGroupBy.Plan -> queryByUsageEventGroup(query, "COALESCE(u.plan_code, '(unassigned)')", null)
-            is MarginGroupBy.Tag -> queryByUsageEventGroup(query, "COALESCE(u.tags ->> :tagKey, '(untagged)')", query.groupBy.key)
+        when (val group = query.groupBy) {
+            MarginGroupBy.Node -> {
+                queryByNode(query)
+            }
+
+            MarginGroupBy.Feature -> {
+                queryByUsageEventGroup(query) { it.str(FEATURE) }
+            }
+
+            MarginGroupBy.Customer -> {
+                queryByUsageEventGroup(query) { it.str(CUSTOMER_ID) }
+            }
+
+            MarginGroupBy.Plan -> {
+                queryByUsageEventGroup(query) { DSL.coalesce(it.str(PLAN_CODE), DSL.inline("(unassigned)")) }
+            }
+
+            is MarginGroupBy.Tag -> {
+                queryByUsageEventGroup(query) {
+                    DSL.coalesce(
+                        DSL.jsonbGetAttributeAsText(requireNotNull(it.field(TAGS, JSONB::class.java)), DSL.value(group.key)),
+                        DSL.inline("(untagged)"),
+                    )
+                }
+            }
         }
 
+    /** Groups usage events plus LLM calls reported without one (standalone batch usage). */
     private fun queryByUsageEventGroup(
         query: MarginQuery,
-        groupExpr: String,
-        tagKey: String?,
+        groupKeyOf: (Table<*>) -> Field<String?>,
     ): List<MarginRow> {
-        val sql =
-            """
-            WITH filtered_ue AS (
-              SELECT ue.id, ue.request_id, ue.customer_id, ue.feature, ue.tags,
-                     ue.rated_credits, ue.est_revenue_minor, ue.total_cost_usd_micro, ue.unpriced_calls,
-                     ue.occurred_at, c.plan_code,
-                     CASE
-                       WHEN ue.request_id IS NOT NULL
-                       THEN ROW_NUMBER() OVER (PARTITION BY ue.request_id ORDER BY ue.id)
-                       ELSE NULL
-                     END AS req_rn
-                FROM usage_event ue
-                LEFT JOIN customer c
-                  ON c.tenant_id = ue.tenant_id AND c.customer_id = ue.customer_id
-               WHERE ue.tenant_id = :tenantId
-                 AND ue.occurred_at >= :from AND ue.occurred_at < :to
-                 AND (CAST(:feature AS text) IS NULL OR ue.feature = :feature)
-                 AND (CAST(:customerId AS text) IS NULL OR ue.customer_id = :customerId)
-                 AND (CAST(:memberId AS text) IS NULL OR ue.member_id = :memberId)
-            ),
-            rev_by_req AS (
-              SELECT request_id, SUM(est_revenue_minor)::bigint AS override_minor
-                FROM revenue_event
-               WHERE tenant_id = :tenantId AND request_id IS NOT NULL
-               GROUP BY request_id
-            ),
-            effective_ue AS (
-              SELECT u.*,
-                     CASE
-                       WHEN r.override_minor IS NOT NULL AND u.req_rn = 1 THEN r.override_minor
-                       WHEN r.override_minor IS NOT NULL AND u.req_rn > 1 THEN 0
-                       ELSE u.est_revenue_minor
-                     END AS effective_revenue_minor,
-                     (SELECT COUNT(*) FROM llm_usage lu WHERE lu.usage_event_id = u.id) AS call_count,
-                     (SELECT x.minor_per_usd FROM display_exchange_rate x
-                       WHERE x.tenant_id = :tenantId AND x.effective_from <= u.occurred_at
-                       ORDER BY x.effective_from DESC LIMIT 1) AS fx_rate
-                FROM filtered_ue u
-                LEFT JOIN rev_by_req r ON r.request_id = u.request_id
-            ),
-            standalone_llm AS (
-              SELECT COALESCE(lu.feature, '(unattributed)') AS feature,
-                     COALESCE(lu.customer_id, '(unattributed)') AS customer_id,
-                     c.plan_code,
-                     lu.tags,
-                     lu.cost_usd_micro,
-                     CASE WHEN lu.cost_source = 'UNPRICED' THEN 1 ELSE 0 END AS unpriced_flag,
-                     (SELECT x.minor_per_usd FROM display_exchange_rate x
-                       WHERE x.tenant_id = :tenantId AND x.effective_from <= lu.occurred_at
-                       ORDER BY x.effective_from DESC LIMIT 1) AS fx_rate
-                FROM llm_usage lu
-                LEFT JOIN customer c
-                  ON c.tenant_id = lu.tenant_id AND c.customer_id = lu.customer_id
-               WHERE lu.tenant_id = :tenantId
-                 AND lu.usage_event_id IS NULL
-                 AND lu.occurred_at >= :from AND lu.occurred_at < :to
-                 AND (CAST(:feature AS text) IS NULL OR lu.feature = :feature)
-                 AND (CAST(:customerId AS text) IS NULL OR lu.customer_id = :customerId)
-                 AND (CAST(:memberId AS text) IS NULL OR lu.member_id = :memberId)
-            ),
-            combined AS (
-              SELECT $groupExpr AS group_key,
-                     1::bigint AS req_cnt,
-                     u.call_count::bigint AS llm_cnt,
-                     u.rated_credits::bigint AS credits,
-                     u.effective_revenue_minor::bigint AS rev_minor,
-                     u.total_cost_usd_micro::bigint AS cost_micro,
-                     u.unpriced_calls::bigint AS unpriced_cnt,
-                     CASE WHEN u.fx_rate IS NULL THEN 0
-                          ELSE u.total_cost_usd_micro::numeric * u.fx_rate / 1000000 END::numeric AS cost_minor,
-                     CASE WHEN u.fx_rate IS NULL AND u.total_cost_usd_micro > 0
-                          THEN u.call_count - u.unpriced_calls ELSE 0 END::bigint AS unconverted_cnt
-                FROM effective_ue u
-              UNION ALL
-              SELECT ${groupExpr.replace("u.", "s.")} AS group_key,
-                     0::bigint AS req_cnt,
-                     1::bigint AS llm_cnt,
-                     0::bigint AS credits,
-                     0::bigint AS rev_minor,
-                     s.cost_usd_micro::bigint AS cost_micro,
-                     s.unpriced_flag::bigint AS unpriced_cnt,
-                     CASE WHEN s.fx_rate IS NULL THEN 0
-                          ELSE s.cost_usd_micro::numeric * s.fx_rate / 1000000 END::numeric AS cost_minor,
-                     CASE WHEN s.fx_rate IS NULL AND s.cost_usd_micro > 0 THEN 1 ELSE 0 END::bigint AS unconverted_cnt
-                FROM standalone_llm s
-            )
-            SELECT group_key,
-                   SUM(req_cnt)::bigint AS requests,
-                   SUM(llm_cnt)::bigint AS llm_calls,
-                   SUM(credits)::bigint AS rated_credits,
-                   SUM(rev_minor)::bigint AS est_revenue_minor,
-                   SUM(cost_micro)::bigint AS cost_usd_micro,
-                   SUM(unpriced_cnt)::bigint AS unpriced_calls,
-                   SUM(unconverted_cnt)::bigint AS unconverted_calls,
-                   CASE WHEN SUM(unconverted_cnt) > 0 THEN NULL ELSE ROUND(SUM(cost_minor), 6) END AS cost_minor
-              FROM combined
-             GROUP BY group_key
-             ORDER BY cost_usd_micro DESC, group_key ASC
-            """.trimIndent()
+        val ue = USAGE_EVENT.`as`("ue")
+        val c = CUSTOMER.`as`("c")
+        val filtered =
+            DSL
+                .select(
+                    ue.ID,
+                    ue.REQUEST_ID,
+                    ue.CUSTOMER_ID,
+                    ue.FEATURE,
+                    ue.TAGS,
+                    ue.RATED_CREDITS,
+                    ue.EST_REVENUE_MINOR,
+                    ue.TOTAL_COST_USD_MICRO,
+                    ue.UNPRICED_CALLS,
+                    ue.OCCURRED_AT,
+                    c.PLAN_CODE,
+                    requestRowNumber(ue.REQUEST_ID, ue.ID),
+                ).from(ue)
+                .leftJoin(c)
+                .on(c.TENANT_ID.eq(ue.TENANT_ID), c.CUSTOMER_ID.eq(ue.CUSTOMER_ID))
+                .where(
+                    ue.TENANT_ID.eq(query.tenantId),
+                    ue.OCCURRED_AT.ge(query.from.toUtc()),
+                    ue.OCCURRED_AT.lt(query.to.toUtc()),
+                    optionalEq(ue.FEATURE, query.feature),
+                    optionalEq(ue.CUSTOMER_ID, query.customerId),
+                    optionalEq(ue.MEMBER_ID, query.memberId),
+                ).asTable("u")
 
-        var spec = bindCommonParams(sql, query)
-        if (tagKey != null) {
-            spec = spec.param("tagKey", tagKey)
-        }
-        return spec
-            .query { rs, _ ->
-                MarginRow(
-                    groupKey = rs.getString("group_key"),
-                    requests = rs.getLong("requests"),
-                    llmCalls = rs.getLong("llm_calls"),
-                    ratedCredits = LedgerAmount(rs.getLong("rated_credits")),
-                    estRevenueMinor = (rs.getObject("est_revenue_minor") as? Number)?.toLong(),
-                    costUsd = UsdMicros(rs.getLong("cost_usd_micro")),
-                    unpricedCalls = rs.getLong("unpriced_calls"),
-                    costMinor = rs.getBigDecimal("cost_minor")?.stripTrailingZeros(),
-                    unconvertedCalls = rs.getLong("unconverted_calls"),
-                )
-            }.list()
+        val revenueByRequest = revenueOverrides(query.tenantId)
+        val callCount =
+            DSL
+                .field(
+                    DSL
+                        .selectCount()
+                        .from(LLM_USAGE)
+                        .where(LLM_USAGE.USAGE_EVENT_ID.eq(filtered.field(ue.ID))),
+                ).cast(SQLDataType.BIGINT)
+        val effective =
+            DSL
+                .select(
+                    *filtered.fields(),
+                    effectiveRevenue(filtered, revenueByRequest).`as`(EFFECTIVE_REVENUE),
+                    callCount.`as`(CALL_COUNT),
+                    rateInEffectAt(query.tenantId, filtered.time(OCCURRED_AT)).`as`(DISPLAY_RATE),
+                ).from(filtered)
+                .leftJoin(revenueByRequest)
+                .on(revenueByRequest.str(REQUEST_ID).eq(filtered.str(REQUEST_ID)))
+                .asTable("e")
+
+        val l = LLM_USAGE.`as`("lu")
+        val c2 = CUSTOMER.`as`("c2")
+        val standalone =
+            DSL
+                .select(
+                    DSL.coalesce(l.FEATURE, DSL.inline("(unattributed)")).`as`(FEATURE),
+                    DSL.coalesce(l.CUSTOMER_ID, DSL.inline("(unattributed)")).`as`(CUSTOMER_ID),
+                    c2.PLAN_CODE.`as`(PLAN_CODE),
+                    l.TAGS.`as`(TAGS),
+                    l.COST_USD_MICRO.`as`(COST_USD_MICRO),
+                    DSL
+                        .`when`(l.COST_SOURCE.eq(CostSource.UNPRICED.name), DSL.inline(1L))
+                        .otherwise(DSL.inline(0L))
+                        .`as`(UNPRICED_FLAG),
+                    rateInEffectAt(query.tenantId, l.OCCURRED_AT).`as`(DISPLAY_RATE),
+                ).from(l)
+                .leftJoin(c2)
+                .on(c2.TENANT_ID.eq(l.TENANT_ID), c2.CUSTOMER_ID.eq(l.CUSTOMER_ID))
+                .where(
+                    l.TENANT_ID.eq(query.tenantId),
+                    l.USAGE_EVENT_ID.isNull,
+                    l.OCCURRED_AT.ge(query.from.toUtc()),
+                    l.OCCURRED_AT.lt(query.to.toUtc()),
+                    optionalEq(l.FEATURE, query.feature),
+                    optionalEq(l.CUSTOMER_ID, query.customerId),
+                    optionalEq(l.MEMBER_ID, query.memberId),
+                ).asTable("s")
+
+        val eCost = effective.long(TOTAL_COST_USD_MICRO)
+        val eRate = effective.decimal(DISPLAY_RATE)
+        val pricedCalls = effective.long(CALL_COUNT).minus(effective.int(UNPRICED_CALLS).cast(SQLDataType.BIGINT))
+        val fromUsageEvents =
+            DSL
+                .select(
+                    groupKeyOf(effective).`as`(GROUP_KEY),
+                    DSL.inline(1L).`as`(REQ_CNT),
+                    effective.long(CALL_COUNT).`as`(LLM_CNT),
+                    effective.long(RATED_CREDITS).`as`(CREDITS),
+                    effective.long(EFFECTIVE_REVENUE).`as`(REV_MINOR),
+                    eCost.`as`(COST_MICRO),
+                    effective.int(UNPRICED_CALLS).cast(SQLDataType.BIGINT).`as`(UNPRICED_CNT),
+                    convertedCost(eCost, eRate).`as`(COST_MINOR),
+                    DSL
+                        .`when`(eRate.isNull.and(eCost.gt(0L)), pricedCalls)
+                        .otherwise(DSL.inline(0L))
+                        .`as`(UNCONVERTED_CNT),
+                ).from(effective)
+
+        val sCost = standalone.long(COST_USD_MICRO)
+        val sRate = standalone.decimal(DISPLAY_RATE)
+        val fromStandaloneCalls =
+            DSL
+                .select(
+                    groupKeyOf(standalone).`as`(GROUP_KEY),
+                    DSL.inline(0L).`as`(REQ_CNT),
+                    DSL.inline(1L).`as`(LLM_CNT),
+                    DSL.inline(0L).`as`(CREDITS),
+                    DSL.inline(0L).`as`(REV_MINOR),
+                    sCost.`as`(COST_MICRO),
+                    standalone.long(UNPRICED_FLAG).`as`(UNPRICED_CNT),
+                    convertedCost(sCost, sRate).`as`(COST_MINOR),
+                    DSL
+                        .`when`(sRate.isNull.and(sCost.gt(0L)), DSL.inline(1L))
+                        .otherwise(DSL.inline(0L))
+                        .`as`(UNCONVERTED_CNT),
+                ).from(standalone)
+
+        val combined = fromUsageEvents.unionAll(fromStandaloneCalls).asTable("combined")
+        val groupKey = combined.str(GROUP_KEY)
+        val unconverted = sumLong(combined.long(UNCONVERTED_CNT))
+        val costMicro = sumLong(combined.long(COST_MICRO))
+        return dsl
+            .select(
+                groupKey,
+                sumLong(combined.long(REQ_CNT)).`as`(REQUESTS),
+                sumLong(combined.long(LLM_CNT)).`as`(LLM_CALLS),
+                sumLong(combined.long(CREDITS)).`as`(RATED_CREDITS),
+                sumLong(combined.long(REV_MINOR)).`as`(EST_REVENUE_MINOR),
+                costMicro.`as`(COST_USD_MICRO),
+                sumLong(combined.long(UNPRICED_CNT)).`as`(UNPRICED_CALLS),
+                unconverted.`as`(UNCONVERTED_CALLS),
+                totalConvertedCost(unconverted.gt(0L), combined.decimal(COST_MINOR)).`as`(COST_MINOR),
+            ).from(combined)
+            .groupBy(groupKey)
+            .orderBy(costMicro.desc(), groupKey.asc())
+            .fetch { it.toMarginRow() }
     }
 
+    /** Groups LLM calls by Node; revenue is attributed to nodes only for MODEL_TOKEN_RATES usage events. */
     private fun queryByNode(query: MarginQuery): List<MarginRow> {
-        val sql =
-            """
-            WITH filtered_ue AS (
-              SELECT ue.id, ue.request_id, ue.price_rule_type, ue.rated_credits, ue.est_revenue_minor,
-                     CASE
-                       WHEN ue.request_id IS NOT NULL
-                       THEN ROW_NUMBER() OVER (PARTITION BY ue.request_id ORDER BY ue.id)
-                       ELSE NULL
-                     END AS req_rn
-                FROM usage_event ue
-               WHERE ue.tenant_id = :tenantId
-                 AND ue.occurred_at >= :from AND ue.occurred_at < :to
-            ),
-            rev_by_req AS (
-              SELECT request_id, SUM(est_revenue_minor)::bigint AS override_minor
-                FROM revenue_event
-               WHERE tenant_id = :tenantId AND request_id IS NOT NULL
-               GROUP BY request_id
-            ),
-            effective_ue AS (
-              SELECT u.id, u.price_rule_type, u.rated_credits,
-                     CASE
-                       WHEN r.override_minor IS NOT NULL AND u.req_rn = 1 THEN r.override_minor
-                       WHEN r.override_minor IS NOT NULL AND u.req_rn > 1 THEN 0
-                       ELSE u.est_revenue_minor
-                     END AS effective_revenue_minor
-                FROM filtered_ue u
-                LEFT JOIN rev_by_req r ON r.request_id = u.request_id
-            )
-            SELECT COALESCE(lu.node, '(unattributed)') AS group_key,
-                   COUNT(DISTINCT lu.usage_event_id)::bigint AS requests,
-                   COUNT(*)::bigint AS llm_calls,
-                   SUM(lu.rated_credits)::bigint AS rated_credits,
-                   CASE
-                     WHEN BOOL_OR(eu.id IS NULL OR eu.price_rule_type <> 'MODEL_TOKEN_RATES') THEN NULL
-                     ELSE SUM(
-                       CASE
-                         WHEN eu.rated_credits > 0
-                         THEN FLOOR((eu.effective_revenue_minor::numeric * lu.rated_credits::numeric) / eu.rated_credits::numeric)
-                         ELSE 0
-                       END
-                     )::bigint
-                   END AS est_revenue_minor,
-                   SUM(lu.cost_usd_micro)::bigint AS cost_usd_micro,
-                   SUM(CASE WHEN lu.cost_source = 'UNPRICED' THEN 1 ELSE 0 END)::bigint AS unpriced_calls,
-                   SUM(CASE WHEN fx.minor_per_usd IS NULL AND lu.cost_usd_micro > 0 THEN 1 ELSE 0 END)::bigint AS unconverted_calls,
-                   CASE
-                     WHEN BOOL_OR(fx.minor_per_usd IS NULL AND lu.cost_usd_micro > 0) THEN NULL
-                     ELSE ROUND(SUM(CASE WHEN fx.minor_per_usd IS NULL THEN 0
-                                         ELSE lu.cost_usd_micro::numeric * fx.minor_per_usd / 1000000 END), 6)
-                   END AS cost_minor
-              FROM llm_usage lu
-              LEFT JOIN effective_ue eu ON eu.id = lu.usage_event_id
-              LEFT JOIN LATERAL (SELECT x.minor_per_usd FROM display_exchange_rate x
-                       WHERE x.tenant_id = :tenantId AND x.effective_from <= lu.occurred_at
-                       ORDER BY x.effective_from DESC LIMIT 1) fx(minor_per_usd) ON TRUE
-             WHERE lu.tenant_id = :tenantId
-               AND lu.occurred_at >= :from AND lu.occurred_at < :to
-               AND (CAST(:feature AS text) IS NULL OR lu.feature = :feature)
-               AND (CAST(:customerId AS text) IS NULL OR lu.customer_id = :customerId)
-               AND (CAST(:memberId AS text) IS NULL OR lu.member_id = :memberId)
-             GROUP BY COALESCE(lu.node, '(unattributed)')
-             ORDER BY cost_usd_micro DESC, group_key ASC
-            """.trimIndent()
+        val ue = USAGE_EVENT.`as`("ue")
+        val filtered =
+            DSL
+                .select(
+                    ue.ID,
+                    ue.REQUEST_ID,
+                    ue.PRICE_RULE_TYPE,
+                    ue.RATED_CREDITS,
+                    ue.EST_REVENUE_MINOR,
+                    requestRowNumber(ue.REQUEST_ID, ue.ID),
+                ).from(ue)
+                .where(ue.TENANT_ID.eq(query.tenantId), ue.OCCURRED_AT.ge(query.from.toUtc()), ue.OCCURRED_AT.lt(query.to.toUtc()))
+                .asTable("u")
+        val revenueByRequest = revenueOverrides(query.tenantId)
+        val effective =
+            DSL
+                .select(
+                    filtered.field(ue.ID),
+                    filtered.field(ue.PRICE_RULE_TYPE),
+                    filtered.field(ue.RATED_CREDITS),
+                    effectiveRevenue(filtered, revenueByRequest).`as`(EFFECTIVE_REVENUE),
+                ).from(filtered)
+                .leftJoin(revenueByRequest)
+                .on(revenueByRequest.str(REQUEST_ID).eq(filtered.str(REQUEST_ID)))
+                .asTable("eu")
 
-        return bindCommonParams(sql, query)
-            .query { rs, _ ->
-                MarginRow(
-                    groupKey = rs.getString("group_key"),
-                    requests = rs.getLong("requests"),
-                    llmCalls = rs.getLong("llm_calls"),
-                    ratedCredits = LedgerAmount(rs.getLong("rated_credits")),
-                    estRevenueMinor = (rs.getObject("est_revenue_minor") as? Number)?.toLong(),
-                    costUsd = UsdMicros(rs.getLong("cost_usd_micro")),
-                    unpricedCalls = rs.getLong("unpriced_calls"),
-                    costMinor = rs.getBigDecimal("cost_minor")?.stripTrailingZeros(),
-                    unconvertedCalls = rs.getLong("unconverted_calls"),
-                )
-            }.list()
+        val lu = LLM_USAGE.`as`("lu")
+        val calls =
+            DSL
+                .select(
+                    lu.USAGE_EVENT_ID,
+                    lu.NODE,
+                    lu.RATED_CREDITS,
+                    lu.COST_USD_MICRO,
+                    lu.COST_SOURCE,
+                    rateInEffectAt(query.tenantId, lu.OCCURRED_AT).`as`(DISPLAY_RATE),
+                ).from(lu)
+                .where(
+                    lu.TENANT_ID.eq(query.tenantId),
+                    lu.OCCURRED_AT.ge(query.from.toUtc()),
+                    lu.OCCURRED_AT.lt(query.to.toUtc()),
+                    optionalEq(lu.FEATURE, query.feature),
+                    optionalEq(lu.CUSTOMER_ID, query.customerId),
+                    optionalEq(lu.MEMBER_ID, query.memberId),
+                ).asTable("l")
+
+        val groupKey = DSL.coalesce(calls.str(NODE), DSL.inline("(unattributed)"))
+        val eventId = requireNotNull(effective.field(ue.ID))
+        val callEventId = requireNotNull(calls.field(lu.USAGE_EVENT_ID))
+        val eventCredits = effective.long(RATED_CREDITS)
+        val callCredits = calls.long(RATED_CREDITS)
+        val callCost = calls.long(COST_USD_MICRO)
+        val rate = calls.decimal(DISPLAY_RATE)
+        val attributedRevenue =
+            DSL
+                .`when`(
+                    eventCredits.gt(0L),
+                    DSL.floor(
+                        effective
+                            .long(EFFECTIVE_REVENUE)
+                            .cast(SQLDataType.NUMERIC)
+                            .mul(callCredits.cast(SQLDataType.NUMERIC))
+                            .div(eventCredits.cast(SQLDataType.NUMERIC)),
+                    ),
+                ).otherwise(BigDecimal.ZERO)
+        val notTokenRated = eventId.isNull.or(effective.str(PRICE_RULE_TYPE).ne(PricingRuleType.MODEL_TOKEN_RATES.name))
+        val unconvertedCall = rate.isNull.and(callCost.gt(0L))
+        val costMicro = sumLong(callCost)
+        return dsl
+            .select(
+                groupKey.`as`(GROUP_KEY),
+                DSL.countDistinct(callEventId).cast(SQLDataType.BIGINT).`as`(REQUESTS),
+                DSL.count().cast(SQLDataType.BIGINT).`as`(LLM_CALLS),
+                sumLong(callCredits).`as`(RATED_CREDITS),
+                DSL
+                    .`when`(DSL.boolOr(notTokenRated), DSL.castNull(SQLDataType.BIGINT))
+                    .otherwise(DSL.sum(attributedRevenue).cast(SQLDataType.BIGINT))
+                    .`as`(EST_REVENUE_MINOR),
+                costMicro.`as`(COST_USD_MICRO),
+                sumLong(DSL.`when`(calls.str(COST_SOURCE).eq(CostSource.UNPRICED.name), DSL.inline(1L)).otherwise(DSL.inline(0L)))
+                    .`as`(UNPRICED_CALLS),
+                sumLong(DSL.`when`(unconvertedCall, DSL.inline(1L)).otherwise(DSL.inline(0L))).`as`(UNCONVERTED_CALLS),
+                totalConvertedCost(DSL.condition(DSL.boolOr(unconvertedCall)), convertedCost(callCost, rate)).`as`(COST_MINOR),
+            ).from(calls)
+            .leftJoin(effective)
+            .on(eventId.eq(callEventId))
+            .groupBy(groupKey)
+            .orderBy(costMicro.desc(), groupKey.asc())
+            .fetch { it.toMarginRow() }
     }
 
-    private fun bindCommonParams(
-        sql: String,
-        query: MarginQuery,
-    ): JdbcClient.StatementSpec =
-        jdbc
-            .sql(sql)
-            .param("tenantId", query.tenantId)
-            .param("from", OffsetDateTime.ofInstant(query.from, ZoneOffset.UTC))
-            .param("to", OffsetDateTime.ofInstant(query.to, ZoneOffset.UTC))
-            .param("feature", SqlParameterValue(Types.VARCHAR, query.feature))
-            .param("customerId", SqlParameterValue(Types.VARCHAR, query.customerId))
-            .param("memberId", SqlParameterValue(Types.VARCHAR, query.memberId))
+    /** Position of a usage event within its request; null when the event has no request ID. */
+    private fun requestRowNumber(
+        requestId: Field<String?>,
+        id: Field<UUID?>,
+    ): Field<Int?> =
+        DSL
+            .`when`(requestId.isNotNull, DSL.rowNumber().over(DSL.partitionBy(requestId).orderBy(id)))
+            .`as`(REQ_RN)
+
+    /** Revenue Event totals per request ID; they replace Estimated Revenue for that request. */
+    private fun revenueOverrides(tenantId: UUID): Table<*> =
+        DSL
+            .select(
+                REVENUE_EVENT.REQUEST_ID.`as`(REQUEST_ID),
+                DSL.sum(REVENUE_EVENT.EST_REVENUE_MINOR).cast(SQLDataType.BIGINT).`as`(OVERRIDE_MINOR),
+            ).from(REVENUE_EVENT)
+            .where(REVENUE_EVENT.TENANT_ID.eq(tenantId), REVENUE_EVENT.REQUEST_ID.isNotNull)
+            .groupBy(REVENUE_EVENT.REQUEST_ID)
+            .asTable("r")
+
+    /** The first usage event of a request carries the reported revenue; later ones get zero so it is not double-counted. */
+    private fun effectiveRevenue(
+        events: Table<*>,
+        overrides: Table<*>,
+    ): Field<Long?> {
+        val override = overrides.long(OVERRIDE_MINOR)
+        val position = events.int(REQ_RN)
+        return DSL
+            .`when`(override.isNotNull.and(position.eq(1)), override)
+            .`when`(override.isNotNull.and(position.gt(1)), DSL.inline(0L))
+            .otherwise(events.long(EST_REVENUE_MINOR))
+    }
+
+    private fun rateInEffectAt(
+        tenantId: UUID,
+        at: Field<OffsetDateTime?>,
+    ): Field<BigDecimal?> {
+        val d = DISPLAY_EXCHANGE_RATE
+        return DSL.field(
+            DSL
+                .select(d.MINOR_PER_USD)
+                .from(d)
+                .where(d.TENANT_ID.eq(tenantId), d.EFFECTIVE_FROM.le(at))
+                .orderBy(d.EFFECTIVE_FROM.desc())
+                .limit(1),
+        )
+    }
+
+    /** USD micros x minor units per USD, kept exact (fractions allowed); zero when no rate applies. */
+    private fun convertedCost(
+        costUsdMicro: Field<Long?>,
+        minorPerUsd: Field<BigDecimal?>,
+    ): Field<BigDecimal?> =
+        DSL
+            .`when`(minorPerUsd.isNull, DSL.inline(BigDecimal.ZERO))
+            .otherwise(costUsdMicro.cast(SQLDataType.NUMERIC).mul(minorPerUsd).div(MICROS_PER_USD))
+
+    /** Summed exactly and rounded once; empty when any priced call in the group has no rate (ADR-0007). */
+    private fun totalConvertedCost(
+        anyUnconverted: Condition,
+        converted: Field<BigDecimal?>,
+    ): Field<BigDecimal?> =
+        DSL
+            .`when`(anyUnconverted, DSL.castNull(SQLDataType.NUMERIC))
+            .otherwise(DSL.round(DSL.sum(converted), 6))
+
+    private fun sumLong(field: Field<Long?>): Field<Long?> = DSL.sum(field).cast(SQLDataType.BIGINT)
+
+    private fun optionalEq(
+        column: Field<String?>,
+        value: String?,
+    ): Condition = if (value == null) DSL.noCondition() else column.eq(value)
+
+    private fun Record.toMarginRow(): MarginRow =
+        MarginRow(
+            groupKey = requireNotNull(get(GROUP_KEY, String::class.java)),
+            requests = get(REQUESTS, Long::class.javaObjectType) ?: 0L,
+            llmCalls = get(LLM_CALLS, Long::class.javaObjectType) ?: 0L,
+            ratedCredits = LedgerAmount(get(RATED_CREDITS, Long::class.javaObjectType) ?: 0L),
+            estRevenueMinor = get(EST_REVENUE_MINOR, Long::class.javaObjectType),
+            costUsd = UsdMicros(get(COST_USD_MICRO, Long::class.javaObjectType) ?: 0L),
+            unpricedCalls = get(UNPRICED_CALLS, Long::class.javaObjectType) ?: 0L,
+            costMinor = get(COST_MINOR, BigDecimal::class.java)?.stripTrailingZeros(),
+            unconvertedCalls = get(UNCONVERTED_CALLS, Long::class.javaObjectType) ?: 0L,
+        )
+
+    private fun Table<*>.str(name: String): Field<String?> = requireNotNull(field(name, String::class.java))
+
+    private fun Table<*>.long(name: String): Field<Long?> = requireNotNull(field(name, Long::class.javaObjectType))
+
+    private fun Table<*>.int(name: String): Field<Int?> = requireNotNull(field(name, Int::class.javaObjectType))
+
+    private fun Table<*>.decimal(name: String): Field<BigDecimal?> = requireNotNull(field(name, BigDecimal::class.java))
+
+    private fun Table<*>.time(name: String): Field<OffsetDateTime?> = requireNotNull(field(name, OffsetDateTime::class.java))
+
+    private companion object {
+        val MICROS_PER_USD: BigDecimal = BigDecimal.valueOf(1_000_000L)
+
+        // Column names of the derived tables built above
+        const val GROUP_KEY = "group_key"
+        const val FEATURE = "feature"
+        const val CUSTOMER_ID = "customer_id"
+        const val PLAN_CODE = "plan_code"
+        const val TAGS = "tags"
+        const val NODE = "node"
+        const val REQUEST_ID = "request_id"
+        const val PRICE_RULE_TYPE = "price_rule_type"
+        const val RATED_CREDITS = "rated_credits"
+        const val EST_REVENUE_MINOR = "est_revenue_minor"
+        const val TOTAL_COST_USD_MICRO = "total_cost_usd_micro"
+        const val COST_USD_MICRO = "cost_usd_micro"
+        const val COST_SOURCE = "cost_source"
+        const val UNPRICED_CALLS = "unpriced_calls"
+        const val UNPRICED_FLAG = "unpriced_flag"
+        const val OCCURRED_AT = "occurred_at"
+        const val REQ_RN = "req_rn"
+        const val OVERRIDE_MINOR = "override_minor"
+        const val EFFECTIVE_REVENUE = "effective_revenue_minor"
+        const val CALL_COUNT = "call_count"
+        const val DISPLAY_RATE = "display_rate"
+        const val REQ_CNT = "req_cnt"
+        const val LLM_CNT = "llm_cnt"
+        const val CREDITS = "credits"
+        const val REV_MINOR = "rev_minor"
+        const val COST_MICRO = "cost_micro"
+        const val UNPRICED_CNT = "unpriced_cnt"
+        const val UNCONVERTED_CNT = "unconverted_cnt"
+        const val COST_MINOR = "cost_minor"
+        const val REQUESTS = "requests"
+        const val LLM_CALLS = "llm_calls"
+        const val UNCONVERTED_CALLS = "unconverted_calls"
+    }
 }

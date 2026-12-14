@@ -1,6 +1,8 @@
 package com.hantolly.metering
 
-import org.springframework.jdbc.core.simple.JdbcClient
+import com.hantolly.schema.jooq.tables.references.IDEMPOTENCY_RECORD
+import org.jooq.DSLContext
+import org.jooq.JSONB
 import org.springframework.transaction.PlatformTransactionManager
 import org.springframework.transaction.TransactionDefinition
 import org.springframework.transaction.support.TransactionTemplate
@@ -26,7 +28,7 @@ data class IdempotencyExecution(
  * - Mismatched endpoint or request hash throws [IdempotencyConflictException].
  */
 class IdempotencyGuard(
-    private val jdbc: JdbcClient,
+    private val dsl: DSLContext,
     transactionManager: PlatformTransactionManager,
 ) {
     private val txTemplate =
@@ -43,79 +45,50 @@ class IdempotencyGuard(
         action: () -> IdempotentResponse,
     ): IdempotencyExecution =
         txTemplate.execute {
+            val r = IDEMPOTENCY_RECORD
             val claimed =
-                jdbc
-                    .sql(
-                        """
-                        insert into idempotency_record (tenant_id, key, endpoint, request_hash)
-                        values (:tenantId, :key, :endpoint, :hash)
-                        on conflict (tenant_id, key) do nothing
-                        returning key
-                        """.trimIndent(),
-                    ).param("tenantId", tenantId)
-                    .param("key", key)
-                    .param("endpoint", endpoint)
-                    .param("hash", requestHash)
-                    .query(String::class.java)
-                    .optional()
-                    .isPresent
+                dsl
+                    .insertInto(r)
+                    .set(r.TENANT_ID, tenantId)
+                    .set(r.KEY, key)
+                    .set(r.ENDPOINT, endpoint)
+                    .set(r.REQUEST_HASH, requestHash)
+                    .onConflict(r.TENANT_ID, r.KEY)
+                    .doNothing()
+                    .returning(r.KEY)
+                    .fetchOne() != null
 
             if (!claimed) {
                 val existing =
-                    jdbc
-                        .sql(
-                            """
-                            select endpoint, request_hash, http_status, response::text as response_text
-                              from idempotency_record
-                             where tenant_id = :tenantId and key = :key
-                            """.trimIndent(),
-                        ).param("tenantId", tenantId)
-                        .param("key", key)
-                        .query { rs, _ ->
-                            StoredRecord(
-                                endpoint = rs.getString("endpoint"),
-                                requestHash = rs.getBytes("request_hash"),
-                                httpStatus = rs.getInt("http_status"),
-                                responseText = rs.getString("response_text"),
-                            )
-                        }.single()
+                    dsl
+                        .selectFrom(r)
+                        .where(r.TENANT_ID.eq(tenantId), r.KEY.eq(key))
+                        .fetchSingle()
 
                 if (existing.endpoint != endpoint || !existing.requestHash.contentEquals(requestHash)) {
                     throw IdempotencyConflictException(key)
                 }
                 return@execute IdempotencyExecution(
-                    response = IdempotentResponse(existing.httpStatus, existing.responseText),
+                    response = IdempotentResponse(requireNotNull(existing.httpStatus), requireNotNull(existing.response).data()),
                     replayed = true,
                 )
             }
 
             val result = action()
+            // Read back PostgreSQL's canonical jsonb text so first responses and replays are byte-identical
             val canonicalJson =
-                jdbc
-                    .sql(
-                        """
-                        update idempotency_record
-                           set http_status = :status, response = cast(:response as jsonb)
-                         where tenant_id = :tenantId and key = :key
-                         returning response::text
-                        """.trimIndent(),
-                    ).param("status", result.httpStatus)
-                    .param("response", result.bodyJson)
-                    .param("tenantId", tenantId)
-                    .param("key", key)
-                    .query(String::class.java)
-                    .single()
+                dsl
+                    .update(r)
+                    .set(r.HTTP_STATUS, result.httpStatus)
+                    .set(r.RESPONSE, JSONB.valueOf(result.bodyJson))
+                    .where(r.TENANT_ID.eq(tenantId), r.KEY.eq(key))
+                    .returning(r.RESPONSE)
+                    .fetchSingle()
+                    .get(r.RESPONSE)
 
             IdempotencyExecution(
-                response = IdempotentResponse(result.httpStatus, canonicalJson),
+                response = IdempotentResponse(result.httpStatus, requireNotNull(canonicalJson).data()),
                 replayed = false,
             )
         }
-
-    private class StoredRecord(
-        val endpoint: String,
-        val requestHash: ByteArray,
-        val httpStatus: Int,
-        val responseText: String,
-    )
 }

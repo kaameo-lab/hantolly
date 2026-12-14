@@ -1,11 +1,12 @@
 package com.hantolly.metering
 
-import org.springframework.jdbc.core.SqlParameterValue
-import org.springframework.jdbc.core.simple.JdbcClient
-import java.sql.Types
+import com.hantolly.schema.jooq.tables.references.LLM_USAGE
+import com.hantolly.schema.jooq.tables.references.REVENUE_EVENT
+import com.hantolly.schema.jooq.tables.references.USAGE_EVENT
+import org.jooq.DSLContext
+import org.jooq.JSONB
+import org.jooq.impl.DSL
 import java.time.Instant
-import java.time.OffsetDateTime
-import java.time.ZoneOffset
 import java.util.UUID
 
 internal data class UsageEventInsertRow(
@@ -50,117 +51,84 @@ internal data class LlmUsageInsertRow(
 )
 
 internal class UsageMeteringRepository(
-    private val jdbc: JdbcClient,
+    private val dsl: DSLContext,
 ) {
     fun currentTimestamp(): Instant =
-        jdbc
-            .sql("SELECT now() AS ts")
-            .query { rs, _ -> rs.getTimestamp("ts").toInstant() }
-            .single()
+        dsl
+            .select(DSL.currentOffsetDateTime())
+            .fetchSingle()
+            .value1()
+            .toInstant()
 
     fun insertUsageEvent(row: UsageEventInsertRow) {
-        jdbc
-            .sql(
-                """
-                INSERT INTO usage_event (
-                  id, tenant_id, idempotency_key, request_id, customer_id, feature, member_id,
-                  tags, quantity, price_rule_type, price_effective_from,
-                  rated_credits, est_revenue_minor, total_cost_usd_micro, unpriced_calls, occurred_at
-                )
-                VALUES (
-                  :id, :tenantId, :idemKey, :requestId, :customerId, :feature, :memberId,
-                  CAST(:tags AS jsonb), :quantity, :ruleType, :priceFrom,
-                  :ratedCredits, :estRevenueMinor, :totalCostUsd, :unpricedCalls, :occurredAt
-                )
-                """.trimIndent(),
-            ).param("id", row.id)
-            .param("tenantId", row.tenantId)
-            .param("idemKey", row.idempotencyKey)
-            .param("requestId", SqlParameterValue(Types.VARCHAR, row.requestId))
-            .param("customerId", row.customerId)
-            .param("feature", row.feature)
-            .param("memberId", SqlParameterValue(Types.VARCHAR, row.memberId))
-            .param("tags", row.tagsJson)
-            .param("quantity", SqlParameterValue(Types.BIGINT, row.quantity))
-            .param("ruleType", row.priceRuleType.name)
-            .param("priceFrom", OffsetDateTime.ofInstant(row.priceEffectiveFrom, ZoneOffset.UTC))
-            .param("ratedCredits", row.ratedCreditsMicros)
-            .param("estRevenueMinor", row.estRevenueMinor)
-            .param("totalCostUsd", row.totalCostUsd.micros)
-            .param("unpricedCalls", row.unpricedCalls)
-            .param("occurredAt", OffsetDateTime.ofInstant(row.occurredAt, ZoneOffset.UTC))
-            .update()
+        val u = USAGE_EVENT
+        dsl
+            .insertInto(u)
+            .set(u.ID, row.id)
+            .set(u.TENANT_ID, row.tenantId)
+            .set(u.IDEMPOTENCY_KEY, row.idempotencyKey)
+            .set(u.REQUEST_ID, row.requestId)
+            .set(u.CUSTOMER_ID, row.customerId)
+            .set(u.FEATURE, row.feature)
+            .set(u.MEMBER_ID, row.memberId)
+            .set(u.TAGS, JSONB.valueOf(row.tagsJson))
+            .set(u.QUANTITY, row.quantity)
+            .set(u.PRICE_RULE_TYPE, row.priceRuleType.name)
+            .set(u.PRICE_EFFECTIVE_FROM, row.priceEffectiveFrom.toUtc())
+            .set(u.RATED_CREDITS, row.ratedCreditsMicros)
+            .set(u.EST_REVENUE_MINOR, row.estRevenueMinor)
+            .set(u.TOTAL_COST_USD_MICRO, row.totalCostUsd.micros)
+            .set(u.UNPRICED_CALLS, row.unpricedCalls)
+            .set(u.OCCURRED_AT, row.occurredAt.toUtc())
+            .execute()
     }
 
-    fun insertLlmUsageIgnoreDuplicate(row: LlmUsageInsertRow): Boolean =
-        jdbc
-            .sql(
-                """
-                INSERT INTO llm_usage (
-                  tenant_id, source_event_id, usage_event_id, request_id, customer_id, member_id,
-                  feature, node, tags, model,
-                  input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
-                  rated_credits, model_price_effective_from, cost_usd_micro, cost_source, occurred_at
-                )
-                VALUES (
-                  :tenantId, :sourceEventId, :usageEventId, :requestId, :customerId, :memberId,
-                  :feature, :node, CAST(:tags AS jsonb), :model,
-                  :inputTokens, :outputTokens, :cacheReadTokens, :cacheWriteTokens,
-                  :ratedCredits, :modelPriceFrom, :costUsd, :costSource, :occurredAt
-                )
-                ON CONFLICT (tenant_id, source_event_id) DO NOTHING
-                """.trimIndent(),
-            ).param("tenantId", row.tenantId)
-            .param("sourceEventId", row.sourceEventId)
-            .param("usageEventId", SqlParameterValue(Types.OTHER, row.usageEventId))
-            .param("requestId", SqlParameterValue(Types.VARCHAR, row.requestId))
-            .param("customerId", SqlParameterValue(Types.VARCHAR, row.customerId))
-            .param("memberId", SqlParameterValue(Types.VARCHAR, row.memberId))
-            .param("feature", SqlParameterValue(Types.VARCHAR, row.feature))
-            .param("node", SqlParameterValue(Types.VARCHAR, row.node))
-            .param("tags", row.tagsJson)
-            .param("model", row.model)
-            .param("inputTokens", row.inputTokens)
-            .param("outputTokens", row.outputTokens)
-            .param("cacheReadTokens", row.cacheReadTokens)
-            .param("cacheWriteTokens", row.cacheWriteTokens)
-            .param("ratedCredits", row.ratedCreditsMicros)
-            .param(
-                "modelPriceFrom",
-                SqlParameterValue(
-                    Types.TIMESTAMP_WITH_TIMEZONE,
-                    row.modelPriceEffectiveFrom?.let { OffsetDateTime.ofInstant(it, ZoneOffset.UTC) },
-                ),
-            ).param("costUsd", row.costUsd.micros)
-            .param("costSource", row.costSource.name)
-            .param("occurredAt", OffsetDateTime.ofInstant(row.occurredAt, ZoneOffset.UTC))
-            .update() == 1
+    fun insertLlmUsageIgnoreDuplicate(row: LlmUsageInsertRow): Boolean {
+        val l = LLM_USAGE
+        return dsl
+            .insertInto(l)
+            .set(l.TENANT_ID, row.tenantId)
+            .set(l.SOURCE_EVENT_ID, row.sourceEventId)
+            .set(l.USAGE_EVENT_ID, row.usageEventId)
+            .set(l.REQUEST_ID, row.requestId)
+            .set(l.CUSTOMER_ID, row.customerId)
+            .set(l.MEMBER_ID, row.memberId)
+            .set(l.FEATURE, row.feature)
+            .set(l.NODE, row.node)
+            .set(l.TAGS, JSONB.valueOf(row.tagsJson))
+            .set(l.MODEL, row.model)
+            .set(l.INPUT_TOKENS, row.inputTokens)
+            .set(l.OUTPUT_TOKENS, row.outputTokens)
+            .set(l.CACHE_READ_TOKENS, row.cacheReadTokens)
+            .set(l.CACHE_WRITE_TOKENS, row.cacheWriteTokens)
+            .set(l.RATED_CREDITS, row.ratedCreditsMicros)
+            .set(l.MODEL_PRICE_EFFECTIVE_FROM, row.modelPriceEffectiveFrom?.toUtc())
+            .set(l.COST_USD_MICRO, row.costUsd.micros)
+            .set(l.COST_SOURCE, row.costSource.name)
+            .set(l.OCCURRED_AT, row.occurredAt.toUtc())
+            .onConflict(l.TENANT_ID, l.SOURCE_EVENT_ID)
+            .doNothing()
+            .execute() == 1
+    }
 
     fun insertRevenueEventIgnoreDuplicate(
         tenantId: UUID,
         event: RevenueEventInput,
-    ): Boolean =
-        jdbc
-            .sql(
-                """
-                INSERT INTO revenue_event (
-                  tenant_id, source_event_id, request_id, customer_id, plan_code, feature,
-                  credits, est_revenue_minor, occurred_at
-                )
-                VALUES (
-                  :tenantId, :sourceEventId, :requestId, :customerId, :planCode, :feature,
-                  :credits, :estRevenueMinor, :occurredAt
-                )
-                ON CONFLICT (tenant_id, source_event_id) DO NOTHING
-                """.trimIndent(),
-            ).param("tenantId", tenantId)
-            .param("sourceEventId", event.sourceEventId)
-            .param("requestId", SqlParameterValue(Types.VARCHAR, event.requestId))
-            .param("customerId", event.customerId)
-            .param("planCode", SqlParameterValue(Types.VARCHAR, event.planCode))
-            .param("feature", event.feature)
-            .param("credits", event.credits.micros)
-            .param("estRevenueMinor", event.estRevenueMinor)
-            .param("occurredAt", OffsetDateTime.ofInstant(event.occurredAt, ZoneOffset.UTC))
-            .update() == 1
+    ): Boolean {
+        val r = REVENUE_EVENT
+        return dsl
+            .insertInto(r)
+            .set(r.TENANT_ID, tenantId)
+            .set(r.SOURCE_EVENT_ID, event.sourceEventId)
+            .set(r.REQUEST_ID, event.requestId)
+            .set(r.CUSTOMER_ID, event.customerId)
+            .set(r.PLAN_CODE, event.planCode)
+            .set(r.FEATURE, event.feature)
+            .set(r.CREDITS, event.credits.micros)
+            .set(r.EST_REVENUE_MINOR, event.estRevenueMinor)
+            .set(r.OCCURRED_AT, event.occurredAt.toUtc())
+            .onConflict(r.TENANT_ID, r.SOURCE_EVENT_ID)
+            .doNothing()
+            .execute() == 1
+    }
 }

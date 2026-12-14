@@ -12,7 +12,7 @@ dependencyManagement {
 
 dependencies {
     api(project(":hantolly-core"))
-    implementation(libs.spring.jdbc)
+    api(project(":hantolly-schema"))
     implementation(libs.spring.tx)
     implementation(libs.jackson.module.kotlin)
 }

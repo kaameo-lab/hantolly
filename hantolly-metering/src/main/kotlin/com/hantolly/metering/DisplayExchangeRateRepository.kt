@@ -1,30 +1,28 @@
 package com.hantolly.metering
 
-import org.springframework.jdbc.core.simple.JdbcClient
+import com.hantolly.schema.jooq.tables.references.DISPLAY_EXCHANGE_RATE
+import org.jooq.DSLContext
+import org.jooq.impl.DSL
 import java.time.Instant
-import java.time.OffsetDateTime
-import java.time.ZoneOffset
 import java.util.UUID
 
 class DisplayExchangeRateRepository(
-    private val jdbc: JdbcClient,
+    private val dsl: DSLContext,
 ) {
     fun upsert(
         tenantId: UUID,
         rate: DisplayExchangeRate,
     ): DisplayExchangeRate {
-        jdbc
-            .sql(
-                """
-                INSERT INTO display_exchange_rate (tenant_id, effective_from, minor_per_usd)
-                VALUES (:tenantId, :effectiveFrom, :minorPerUsd)
-                ON CONFLICT (tenant_id, effective_from)
-                DO UPDATE SET minor_per_usd = EXCLUDED.minor_per_usd
-                """.trimIndent(),
-            ).param("tenantId", tenantId)
-            .param("effectiveFrom", OffsetDateTime.ofInstant(rate.effectiveFrom, ZoneOffset.UTC))
-            .param("minorPerUsd", rate.minorPerUsd)
-            .update()
+        val d = DISPLAY_EXCHANGE_RATE
+        dsl
+            .insertInto(d)
+            .set(d.TENANT_ID, tenantId)
+            .set(d.EFFECTIVE_FROM, rate.effectiveFrom.toUtc())
+            .set(d.MINOR_PER_USD, rate.minorPerUsd)
+            .onConflict(d.TENANT_ID, d.EFFECTIVE_FROM)
+            .doUpdate()
+            .set(d.MINOR_PER_USD, DSL.excluded(d.MINOR_PER_USD))
+            .execute()
         return rate
     }
 
@@ -33,27 +31,22 @@ class DisplayExchangeRateRepository(
         tenantId: UUID,
         from: Instant,
         to: Instant,
-    ): List<DisplayExchangeRate> =
-        jdbc
-            .sql(
-                """
-                SELECT effective_from, minor_per_usd
-                  FROM display_exchange_rate
-                 WHERE tenant_id = :tenantId
-                   AND effective_from < :to
-                   AND effective_from >= COALESCE(
-                     (SELECT MAX(effective_from) FROM display_exchange_rate
-                       WHERE tenant_id = :tenantId AND effective_from <= :from),
-                     '-infinity'::timestamptz)
-                 ORDER BY effective_from ASC
-                """.trimIndent(),
-            ).param("tenantId", tenantId)
-            .param("from", OffsetDateTime.ofInstant(from, ZoneOffset.UTC))
-            .param("to", OffsetDateTime.ofInstant(to, ZoneOffset.UTC))
-            .query { rs, _ ->
-                DisplayExchangeRate(
-                    effectiveFrom = rs.getTimestamp("effective_from").toInstant(),
-                    minorPerUsd = rs.getBigDecimal("minor_per_usd"),
-                )
-            }.list()
+    ): List<DisplayExchangeRate> {
+        val d = DISPLAY_EXCHANGE_RATE
+        val inEffectAtFrom =
+            DSL.field(
+                DSL
+                    .select(DSL.max(d.EFFECTIVE_FROM))
+                    .from(d)
+                    .where(d.TENANT_ID.eq(tenantId), d.EFFECTIVE_FROM.le(from.toUtc())),
+            )
+        return dsl
+            .selectFrom(d)
+            .where(
+                d.TENANT_ID.eq(tenantId),
+                d.EFFECTIVE_FROM.lt(to.toUtc()),
+                d.EFFECTIVE_FROM.ge(inEffectAtFrom).or(inEffectAtFrom.isNull),
+            ).orderBy(d.EFFECTIVE_FROM.asc())
+            .fetch { DisplayExchangeRate(effectiveFrom = it.effectiveFrom.toInstant(), minorPerUsd = it.minorPerUsd) }
+    }
 }

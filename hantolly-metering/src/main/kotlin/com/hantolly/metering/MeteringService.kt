@@ -2,7 +2,7 @@ package com.hantolly.metering
 
 import com.hantolly.core.LedgerAmount
 import com.hantolly.core.UuidV7
-import org.springframework.jdbc.core.simple.JdbcClient
+import org.jooq.DSLContext
 import org.springframework.transaction.PlatformTransactionManager
 import org.springframework.transaction.TransactionDefinition
 import org.springframework.transaction.support.TransactionTemplate
@@ -16,16 +16,16 @@ import java.util.UUID
  * plus database-level UNIQUE (tenant_id, idempotency_key) enforcement.
  */
 class MeteringService(
-    jdbc: JdbcClient,
+    dsl: DSLContext,
     transactionManager: PlatformTransactionManager,
-    val pricingRules: PricingRuleRepository = PricingRuleRepository(jdbc),
-    val modelPrices: ModelPriceBookRepository = ModelPriceBookRepository(jdbc),
-    val planCustomers: PlanCustomerRepository = PlanCustomerRepository(jdbc),
-    val marginQueries: MarginQueryRepository = MarginQueryRepository(jdbc),
-    val displayExchangeRates: DisplayExchangeRateRepository = DisplayExchangeRateRepository(jdbc),
-    private val idempotencyGuard: IdempotencyGuard = IdempotencyGuard(jdbc, transactionManager),
+    val pricingRules: PricingRuleRepository = PricingRuleRepository(dsl),
+    val modelPrices: ModelPriceBookRepository = ModelPriceBookRepository(dsl),
+    val planCustomers: PlanCustomerRepository = PlanCustomerRepository(dsl),
+    val marginQueries: MarginQueryRepository = MarginQueryRepository(dsl),
+    val displayExchangeRates: DisplayExchangeRateRepository = DisplayExchangeRateRepository(dsl),
+    private val idempotencyGuard: IdempotencyGuard = IdempotencyGuard(dsl, transactionManager),
 ) {
-    private val usageRepo = UsageMeteringRepository(jdbc)
+    private val usageRepo = UsageMeteringRepository(dsl)
 
     private val readCommittedTx =
         TransactionTemplate(transactionManager).apply {

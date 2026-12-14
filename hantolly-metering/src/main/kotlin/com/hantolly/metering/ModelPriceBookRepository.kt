@@ -1,49 +1,36 @@
 package com.hantolly.metering
 
-import org.springframework.jdbc.core.simple.JdbcClient
-import java.sql.ResultSet
+import com.hantolly.schema.jooq.tables.records.ModelPriceBookRecord
+import com.hantolly.schema.jooq.tables.references.MODEL_PRICE_BOOK
+import org.jooq.DSLContext
+import org.jooq.impl.DSL
 import java.time.Instant
-import java.time.OffsetDateTime
-import java.time.ZoneOffset
 import java.util.UUID
 
 class ModelPriceBookRepository(
-    private val jdbc: JdbcClient,
+    private val dsl: DSLContext,
 ) {
     fun upsert(
         tenantId: UUID,
         price: ModelPriceVersion,
     ): ModelPriceVersion {
-        jdbc
-            .sql(
-                """
-                INSERT INTO model_price_book (
-                  tenant_id, model,
-                  input_usd_micro_per_1m, output_usd_micro_per_1m,
-                  cache_read_usd_micro_per_1m, cache_write_usd_micro_per_1m,
-                  effective_from
-                )
-                VALUES (
-                  :tenantId, :model,
-                  :inputPer1m, :outputPer1m,
-                  :cacheReadPer1m, :cacheWritePer1m,
-                  :effectiveFrom
-                )
-                ON CONFLICT (tenant_id, model, effective_from)
-                DO UPDATE SET
-                  input_usd_micro_per_1m = EXCLUDED.input_usd_micro_per_1m,
-                  output_usd_micro_per_1m = EXCLUDED.output_usd_micro_per_1m,
-                  cache_read_usd_micro_per_1m = EXCLUDED.cache_read_usd_micro_per_1m,
-                  cache_write_usd_micro_per_1m = EXCLUDED.cache_write_usd_micro_per_1m
-                """.trimIndent(),
-            ).param("tenantId", tenantId)
-            .param("model", price.model)
-            .param("inputPer1m", price.inputUsdPer1m.micros)
-            .param("outputPer1m", price.outputUsdPer1m.micros)
-            .param("cacheReadPer1m", price.cacheReadUsdPer1m.micros)
-            .param("cacheWritePer1m", price.cacheWriteUsdPer1m.micros)
-            .param("effectiveFrom", OffsetDateTime.ofInstant(price.effectiveFrom, ZoneOffset.UTC))
-            .update()
+        val m = MODEL_PRICE_BOOK
+        dsl
+            .insertInto(m)
+            .set(m.TENANT_ID, tenantId)
+            .set(m.MODEL, price.model)
+            .set(m.INPUT_USD_MICRO_PER_1M, price.inputUsdPer1m.micros)
+            .set(m.OUTPUT_USD_MICRO_PER_1M, price.outputUsdPer1m.micros)
+            .set(m.CACHE_READ_USD_MICRO_PER_1M, price.cacheReadUsdPer1m.micros)
+            .set(m.CACHE_WRITE_USD_MICRO_PER_1M, price.cacheWriteUsdPer1m.micros)
+            .set(m.EFFECTIVE_FROM, price.effectiveFrom.toUtc())
+            .onConflict(m.TENANT_ID, m.MODEL, m.EFFECTIVE_FROM)
+            .doUpdate()
+            .set(m.INPUT_USD_MICRO_PER_1M, DSL.excluded(m.INPUT_USD_MICRO_PER_1M))
+            .set(m.OUTPUT_USD_MICRO_PER_1M, DSL.excluded(m.OUTPUT_USD_MICRO_PER_1M))
+            .set(m.CACHE_READ_USD_MICRO_PER_1M, DSL.excluded(m.CACHE_READ_USD_MICRO_PER_1M))
+            .set(m.CACHE_WRITE_USD_MICRO_PER_1M, DSL.excluded(m.CACHE_WRITE_USD_MICRO_PER_1M))
+            .execute()
 
         return price
     }
@@ -53,50 +40,38 @@ class ModelPriceBookRepository(
         model: String,
         at: Instant,
     ): ModelPriceVersion? =
-        jdbc
-            .sql(
-                """
-                SELECT model, input_usd_micro_per_1m, output_usd_micro_per_1m,
-                       cache_read_usd_micro_per_1m, cache_write_usd_micro_per_1m, effective_from
-                  FROM model_price_book
-                 WHERE tenant_id = :tenantId AND model = :model AND effective_from <= :at
-                 ORDER BY effective_from DESC
-                 LIMIT 1
-                """.trimIndent(),
-            ).param("tenantId", tenantId)
-            .param("model", model)
-            .param("at", OffsetDateTime.ofInstant(at, ZoneOffset.UTC))
-            .query { rs, _ -> mapRow(rs) }
-            .optional()
-            .orElse(null)
+        dsl
+            .selectFrom(MODEL_PRICE_BOOK)
+            .where(
+                MODEL_PRICE_BOOK.TENANT_ID.eq(tenantId),
+                MODEL_PRICE_BOOK.MODEL.eq(model),
+                MODEL_PRICE_BOOK.EFFECTIVE_FROM.le(at.toUtc()),
+            ).orderBy(MODEL_PRICE_BOOK.EFFECTIVE_FROM.desc())
+            .limit(1)
+            .fetchOne()
+            ?.toDomain()
 
     fun findExactVersionOrNull(
         tenantId: UUID,
         model: String,
         effectiveFrom: Instant,
     ): ModelPriceVersion? =
-        jdbc
-            .sql(
-                """
-                SELECT model, input_usd_micro_per_1m, output_usd_micro_per_1m,
-                       cache_read_usd_micro_per_1m, cache_write_usd_micro_per_1m, effective_from
-                  FROM model_price_book
-                 WHERE tenant_id = :tenantId AND model = :model AND effective_from = :effectiveFrom
-                """.trimIndent(),
-            ).param("tenantId", tenantId)
-            .param("model", model)
-            .param("effectiveFrom", OffsetDateTime.ofInstant(effectiveFrom, ZoneOffset.UTC))
-            .query { rs, _ -> mapRow(rs) }
-            .optional()
-            .orElse(null)
+        dsl
+            .selectFrom(MODEL_PRICE_BOOK)
+            .where(
+                MODEL_PRICE_BOOK.TENANT_ID.eq(tenantId),
+                MODEL_PRICE_BOOK.MODEL.eq(model),
+                MODEL_PRICE_BOOK.EFFECTIVE_FROM.eq(effectiveFrom.toUtc()),
+            ).fetchOne()
+            ?.toDomain()
 
-    private fun mapRow(rs: ResultSet): ModelPriceVersion =
+    private fun ModelPriceBookRecord.toDomain(): ModelPriceVersion =
         ModelPriceVersion(
-            model = rs.getString("model"),
-            inputUsdPer1m = UsdMicros(rs.getLong("input_usd_micro_per_1m")),
-            outputUsdPer1m = UsdMicros(rs.getLong("output_usd_micro_per_1m")),
-            cacheReadUsdPer1m = UsdMicros(rs.getLong("cache_read_usd_micro_per_1m")),
-            cacheWriteUsdPer1m = UsdMicros(rs.getLong("cache_write_usd_micro_per_1m")),
-            effectiveFrom = rs.getTimestamp("effective_from").toInstant(),
+            model = model,
+            inputUsdPer1m = UsdMicros(inputUsdMicroPer_1m),
+            outputUsdPer1m = UsdMicros(outputUsdMicroPer_1m),
+            cacheReadUsdPer1m = UsdMicros(requireNotNull(cacheReadUsdMicroPer_1m)),
+            cacheWriteUsdPer1m = UsdMicros(requireNotNull(cacheWriteUsdMicroPer_1m)),
+            effectiveFrom = effectiveFrom.toInstant(),
         )
 }
