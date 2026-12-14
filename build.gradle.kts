@@ -12,7 +12,7 @@ plugins {
 
 val apacheModules = setOf("hantolly-api-model", "hantolly-sdk")
 val apacheExtraPaths = setOf("sdk-typescript", "examples")
-val agplModules = setOf("hantolly-ledger", "hantolly-metering", "hantolly-api", "hantolly-proof")
+val agplModules = setOf("hantolly-core", "hantolly-ledger", "hantolly-metering", "hantolly-api", "hantolly-proof")
 
 val serverJavaVersion =
     libs.versions.java.server
@@ -82,7 +82,8 @@ subprojects {
 val verifyLicenseBoundary =
     tasks.register("verifyLicenseBoundary") {
         group = "verification"
-        description = "Verifies Apache-2.0 modules never depend on AGPL-3.0 modules and hantolly-ledger stays web-free."
+        description =
+            "Verifies Apache-2.0 modules never depend on AGPL-3.0 modules, hantolly-ledger stays web-free, hantolly-core stays dependency-free, and hantolly-metering never depends on hantolly-ledger."
 
         doLast {
             val violations = mutableListOf<String>()
@@ -103,6 +104,26 @@ val verifyLicenseBoundary =
                     val artifact = "${dep.group}:${dep.name}"
                     if (artifact.contains("spring-web") || artifact.contains("spring-boot-starter-web") || artifact.contains("jpa")) {
                         violations += "Boundary violation: 'hantolly-ledger' must not depend on '$artifact' (configuration '${cfg.name}')"
+                    }
+                }
+            }
+
+            project(":hantolly-core").configurations.forEach { cfg ->
+                cfg.dependencies.forEach { dep ->
+                    if (dep is ProjectDependency || dep.group == "org.springframework" ||
+                        dep.group?.startsWith("org.springframework.") == true
+                    ) {
+                        violations +=
+                            "Boundary violation: 'hantolly-core' must stay free of module and Spring dependencies, found '${dep.group}:${dep.name}' (configuration '${cfg.name}')"
+                    }
+                }
+            }
+
+            project(":hantolly-metering").configurations.forEach { cfg ->
+                cfg.dependencies.withType(ProjectDependency::class.java).forEach { dep ->
+                    if (dep.name == "hantolly-ledger") {
+                        violations +=
+                            "Boundary violation: 'hantolly-metering' must not depend on optional module 'hantolly-ledger' (configuration '${cfg.name}')"
                     }
                 }
             }
