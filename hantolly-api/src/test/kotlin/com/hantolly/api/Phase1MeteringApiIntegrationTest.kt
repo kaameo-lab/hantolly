@@ -14,6 +14,7 @@ import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc
 import org.springframework.http.MediaType
 import org.springframework.jdbc.core.simple.JdbcClient
 import org.springframework.test.web.servlet.MockMvc
+import org.springframework.test.web.servlet.delete
 import org.springframework.test.web.servlet.get
 import org.springframework.test.web.servlet.post
 import org.springframework.test.web.servlet.put
@@ -405,6 +406,43 @@ class Phase1MeteringApiIntegrationTest {
         assertEquals("q1-report", byTag.rows.first().groupKey)
         assertEquals(2L, byTag.rows.first().requests)
         assertEquals(350L, byTag.rows.first().estRevenueMinor) // 250 (overridden) + 100 (doc.summary 10 * 10)
+    }
+
+    @Test
+    fun `framework-raised errors carry a code matching their status`() {
+        mockMvc
+            .get("/api/v1/no-such-endpoint") { header("Authorization", "Bearer $serverKey") }
+            .andExpect {
+                status { isNotFound() }
+                content { contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON) }
+                jsonPath("$.code") { value("NOT_FOUND") }
+                jsonPath("$.type") { value("https://hantolly.com/errors/not-found") }
+                jsonPath("$.title") { value("Not Found") }
+            }
+        mockMvc
+            .delete("/api/v1/rate") { header("Authorization", "Bearer $serverKey") }
+            .andExpect {
+                status { isMethodNotAllowed() }
+                jsonPath("$.code") { value("METHOD_NOT_ALLOWED") }
+            }
+        mockMvc
+            .post("/api/v1/rate") {
+                header("Authorization", "Bearer $serverKey")
+                contentType = MediaType.TEXT_PLAIN
+                content = "feature=doc.summary"
+            }.andExpect {
+                status { isUnsupportedMediaType() }
+                jsonPath("$.code") { value("UNSUPPORTED_MEDIA_TYPE") }
+            }
+        mockMvc
+            .post("/api/v1/rate") {
+                header("Authorization", "Bearer $serverKey")
+                contentType = MediaType.APPLICATION_JSON
+                content = "{not json"
+            }.andExpect {
+                status { isBadRequest() }
+                jsonPath("$.code") { value("VALIDATION_ERROR") }
+            }
     }
 
     @Test

@@ -11,6 +11,7 @@ import com.hantolly.metering.ModelRateNotFoundException
 import com.hantolly.metering.PriceNotFoundException
 import com.hantolly.model.ErrorCode
 import jakarta.servlet.http.HttpServletRequest
+import org.slf4j.LoggerFactory
 import org.springframework.http.HttpHeaders
 import org.springframework.http.HttpStatus
 import org.springframework.http.HttpStatusCode
@@ -124,6 +125,17 @@ class ApiExceptionHandler : ResponseEntityExceptionHandler() {
         request: HttpServletRequest,
     ): ProblemDetail = ProblemDetails.of(HttpStatus.BAD_REQUEST, ErrorCode.VALIDATION_ERROR, ex.message ?: "Invalid parameter", request)
 
+    @ExceptionHandler(Exception::class)
+    fun handleUnexpected(
+        ex: Exception,
+        request: HttpServletRequest,
+    ): ProblemDetail {
+        log.error("Unhandled exception on {} {}", request.method, request.requestURI, ex)
+        // Never echo internal exception messages to API clients.
+        return ProblemDetails.of(HttpStatus.INTERNAL_SERVER_ERROR, ErrorCode.INTERNAL_ERROR, "Internal server error", request)
+    }
+
+    /** Errors Spring MVC raises itself (unknown path, wrong method, unreadable body, ...) get a code matching their status. */
     override fun createResponseEntity(
         body: Any?,
         headers: HttpHeaders,
@@ -131,15 +143,12 @@ class ApiExceptionHandler : ResponseEntityExceptionHandler() {
         request: WebRequest,
     ): ResponseEntity<Any> {
         if (body is ProblemDetail && body.properties?.containsKey("code") != true) {
-            val code = ErrorCode.VALIDATION_ERROR
-            body.type = URI.create(code.problemTypeUri())
-            body.setProperty("code", code.name)
-            body.setProperty("details", emptyMap<String, Any?>())
-            val servletReq = (request as? ServletWebRequest)?.request
-            servletReq?.getHeader("X-Request-Id")?.takeIf { it.isNotBlank() }?.let {
-                body.setProperty("requestId", it)
-            }
+            ProblemDetails.enrich(body, ErrorCode.forStatus(statusCode.value()), (request as? ServletWebRequest)?.request)
         }
         return super.createResponseEntity(body, headers, statusCode, request)
+    }
+
+    private companion object {
+        private val log = LoggerFactory.getLogger(ApiExceptionHandler::class.java)
     }
 }
