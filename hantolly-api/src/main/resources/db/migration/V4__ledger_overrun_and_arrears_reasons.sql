@@ -1,7 +1,22 @@
 -- Ledger module rules from ADR-0008.
 
 -- Commit may exceed the reserved amount: the overflow is charged from the wallet, arrears, or written off.
-ALTER TABLE reservation DROP CONSTRAINT reservation_check;
+-- V1 declared this as an unnamed two-column CHECK, so look its generated name up instead of guessing it.
+-- Fail loudly if it is missing: silently skipping would leave commits beyond the reservation rejected.
+DO $$
+DECLARE
+  v_name TEXT;
+BEGIN
+  SELECT conname INTO v_name
+    FROM pg_constraint
+   WHERE conrelid = 'reservation'::regclass
+     AND contype = 'c'
+     AND pg_get_constraintdef(oid) LIKE '%committed%amount%';
+  IF v_name IS NULL THEN
+    RAISE EXCEPTION 'reservation committed <= amount check constraint not found';
+  END IF;
+  EXECUTE format('ALTER TABLE reservation DROP CONSTRAINT %I', v_name);
+END $$;
 ALTER TABLE reservation ADD CONSTRAINT reservation_committed_check CHECK (committed IS NULL OR committed >= 0);
 
 -- One debit or commit can leave arrears for more than one reason (shortfall allowance, then overrun).
