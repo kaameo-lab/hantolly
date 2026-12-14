@@ -38,10 +38,10 @@ class ModelPriceBookRepository(
                 """.trimIndent(),
             ).param("tenantId", tenantId)
             .param("model", price.model)
-            .param("inputPer1m", price.inputUsdMicroPer1m)
-            .param("outputPer1m", price.outputUsdMicroPer1m)
-            .param("cacheReadPer1m", price.cacheReadUsdMicroPer1m)
-            .param("cacheWritePer1m", price.cacheWriteUsdMicroPer1m)
+            .param("inputPer1m", price.inputUsdPer1m.micros)
+            .param("outputPer1m", price.outputUsdPer1m.micros)
+            .param("cacheReadPer1m", price.cacheReadUsdPer1m.micros)
+            .param("cacheWritePer1m", price.cacheWriteUsdPer1m.micros)
             .param("effectiveFrom", OffsetDateTime.ofInstant(price.effectiveFrom, ZoneOffset.UTC))
             .update()
 
@@ -93,10 +93,10 @@ class ModelPriceBookRepository(
     private fun mapRow(rs: ResultSet): ModelPriceVersion =
         ModelPriceVersion(
             model = rs.getString("model"),
-            inputUsdMicroPer1m = rs.getLong("input_usd_micro_per_1m"),
-            outputUsdMicroPer1m = rs.getLong("output_usd_micro_per_1m"),
-            cacheReadUsdMicroPer1m = rs.getLong("cache_read_usd_micro_per_1m"),
-            cacheWriteUsdMicroPer1m = rs.getLong("cache_write_usd_micro_per_1m"),
+            inputUsdPer1m = UsdMicros(rs.getLong("input_usd_micro_per_1m")),
+            outputUsdPer1m = UsdMicros(rs.getLong("output_usd_micro_per_1m")),
+            cacheReadUsdPer1m = UsdMicros(rs.getLong("cache_read_usd_micro_per_1m")),
+            cacheWriteUsdPer1m = UsdMicros(rs.getLong("cache_write_usd_micro_per_1m")),
             effectiveFrom = rs.getTimestamp("effective_from").toInstant(),
         )
 }

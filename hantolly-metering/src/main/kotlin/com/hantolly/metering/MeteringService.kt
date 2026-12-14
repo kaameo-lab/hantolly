@@ -61,7 +61,7 @@ class MeteringService(
             ruleType = rule.ruleType,
             ratedCredits = evaluated.totalCredits,
             priceEffectiveFrom = rule.effectiveFrom,
-            totalCostUsdMicro = evaluated.totalCostUsdMicro,
+            totalCostUsd = evaluated.totalCostUsd,
             unpricedCalls = evaluated.unpricedCalls,
             nodes = evaluated.nodes,
         )
@@ -92,19 +92,19 @@ class MeteringService(
         events: List<LlmUsageEventInput>,
     ): LlmUsageBatchResult {
         if (events.isEmpty()) {
-            return LlmUsageBatchResult(accepted = 0, duplicates = 0, totalCostUsdMicro = 0L, unpricedCalls = 0)
+            return LlmUsageBatchResult(accepted = 0, duplicates = 0, totalCostUsd = UsdMicros.ZERO, unpricedCalls = 0)
         }
         return readCommittedTx.execute {
             val now = usageRepo.currentTimestamp()
             var accepted = 0
             var duplicates = 0
-            var totalCost = 0L
+            var totalCost = UsdMicros.ZERO
             var unpriced = 0
 
             for (event in events) {
                 val occurredAt = event.occurredAt ?: now
                 val catalogPrice =
-                    if (event.reportedCostUsdMicro == null) {
+                    if (event.reportedCostUsd == null) {
                         modelPrices.findEffectiveOrNull(tenantId, event.model, occurredAt)
                     } else {
                         null
@@ -115,7 +115,7 @@ class MeteringService(
                         outputTokens = event.outputTokens,
                         cacheReadTokens = event.cacheReadTokens,
                         cacheWriteTokens = event.cacheWriteTokens,
-                        reportedCostUsdMicro = event.reportedCostUsdMicro,
+                        reportedCostUsd = event.reportedCostUsd,
                         catalogPrice = catalogPrice,
                     )
 
@@ -138,14 +138,14 @@ class MeteringService(
                             cacheWriteTokens = event.cacheWriteTokens,
                             ratedCreditsMicros = 0L,
                             modelPriceEffectiveFrom = cost.modelPriceEffectiveFrom,
-                            costUsdMicro = cost.costUsdMicro,
+                            costUsd = cost.costUsd,
                             costSource = cost.costSource,
                             occurredAt = occurredAt,
                         ),
                     )
                 if (inserted) {
                     accepted++
-                    totalCost = Math.addExact(totalCost, cost.costUsdMicro)
+                    totalCost += cost.costUsd
                     if (cost.costSource == CostSource.UNPRICED) unpriced++
                 } else {
                     duplicates++
@@ -155,7 +155,7 @@ class MeteringService(
             LlmUsageBatchResult(
                 accepted = accepted,
                 duplicates = duplicates,
-                totalCostUsdMicro = totalCost,
+                totalCostUsd = totalCost,
                 unpricedCalls = unpriced,
             )
         }
@@ -209,7 +209,7 @@ class MeteringService(
                 priceEffectiveFrom = rule.effectiveFrom,
                 ratedCreditsMicros = evaluated.totalCredits.micros,
                 estRevenueMinor = estRevenueMinor,
-                totalCostUsdMicro = evaluated.totalCostUsdMicro,
+                totalCostUsd = evaluated.totalCostUsd,
                 unpricedCalls = evaluated.unpricedCalls,
                 occurredAt = occurredAt,
             ),
@@ -234,7 +234,7 @@ class MeteringService(
                     cacheWriteTokens = node.cacheWriteTokens,
                     ratedCreditsMicros = node.ratedCredits.micros,
                     modelPriceEffectiveFrom = node.modelPriceEffectiveFrom,
-                    costUsdMicro = node.costUsdMicro,
+                    costUsd = node.costUsd,
                     costSource = node.costSource,
                     occurredAt = occurredAt,
                 ),
@@ -249,7 +249,7 @@ class MeteringService(
             ratedCreditsMicros = evaluated.totalCredits.micros,
             priceEffectiveFrom = rule.effectiveFrom,
             estRevenueMinor = estRevenueMinor,
-            totalCostUsdMicro = evaluated.totalCostUsdMicro,
+            totalCostUsd = evaluated.totalCostUsd,
             unpricedCalls = evaluated.unpricedCalls,
             nodes = evaluated.nodes,
         )
@@ -265,12 +265,12 @@ class MeteringService(
         val rating = RatingEngine.rate(rule, quantity, nodes)
         val priceCache = mutableMapOf<String, ModelPriceVersion?>()
 
-        var totalCost = 0L
+        var totalCost = UsdMicros.ZERO
         var unpriced = 0
         val ratedNodes =
             nodes.mapIndexed { idx, input ->
                 val catalogPrice =
-                    if (input.reportedCostUsdMicro == null) {
+                    if (input.reportedCostUsd == null) {
                         priceCache.getOrPut(input.model) {
                             modelPrices.findEffectiveOrNull(tenantId, input.model, effectiveAt)
                         }
@@ -278,7 +278,7 @@ class MeteringService(
                         null
                     }
                 val cost = CostCalculator.calculate(input, catalogPrice)
-                totalCost = Math.addExact(totalCost, cost.costUsdMicro)
+                totalCost += cost.costUsd
                 if (cost.costSource == CostSource.UNPRICED) unpriced++
 
                 RatedNode(
@@ -289,7 +289,7 @@ class MeteringService(
                     cacheReadTokens = input.cacheReadTokens,
                     cacheWriteTokens = input.cacheWriteTokens,
                     ratedCredits = rating.nodeCredits[idx],
-                    costUsdMicro = cost.costUsdMicro,
+                    costUsd = cost.costUsd,
                     costSource = cost.costSource,
                     modelPriceEffectiveFrom = cost.modelPriceEffectiveFrom,
                 )
@@ -297,7 +297,7 @@ class MeteringService(
 
         return EvaluatedNodes(
             totalCredits = rating.totalCredits,
-            totalCostUsdMicro = totalCost,
+            totalCostUsd = totalCost,
             unpricedCalls = unpriced,
             nodes = ratedNodes,
         )
@@ -305,7 +305,7 @@ class MeteringService(
 
     private data class EvaluatedNodes(
         val totalCredits: LedgerAmount,
-        val totalCostUsdMicro: Long,
+        val totalCostUsd: UsdMicros,
         val unpricedCalls: Int,
         val nodes: List<RatedNode>,
     )
@@ -318,7 +318,19 @@ class MeteringService(
             "memberId" to memberId,
             "tags" to tags.toSortedMap(),
             "quantity" to quantity,
-            "usage" to usage,
+            // Explicit key names keep stored idempotency hashes stable when model fields are renamed.
+            "usage" to
+                usage.map {
+                    linkedMapOf(
+                        "node" to it.node,
+                        "model" to it.model,
+                        "inputTokens" to it.inputTokens,
+                        "outputTokens" to it.outputTokens,
+                        "cacheReadTokens" to it.cacheReadTokens,
+                        "cacheWriteTokens" to it.cacheWriteTokens,
+                        "reportedCostUsdMicro" to it.reportedCostUsd?.micros,
+                    )
+                },
             "occurredAt" to occurredAt?.toString(),
         )
 
@@ -343,7 +355,7 @@ class MeteringService(
                 cacheReadTokens = cacheReadTokens,
                 cacheWriteTokens = cacheWriteTokens,
                 ratedCredits = LedgerAmount(ratedCreditsMicros),
-                costUsdMicro = costUsdMicro,
+                costUsd = UsdMicros(costUsdMicro),
                 costSource = costSource,
                 modelPriceEffectiveFrom = modelPriceEffectiveFrom,
             )
@@ -370,7 +382,7 @@ class MeteringService(
                 ratedCredits = LedgerAmount(ratedCreditsMicros),
                 priceEffectiveFrom = priceEffectiveFrom,
                 estRevenueMinor = estRevenueMinor,
-                totalCostUsdMicro = totalCostUsdMicro,
+                totalCostUsd = UsdMicros(totalCostUsdMicro),
                 unpricedCalls = unpricedCalls,
                 nodes = nodes.map { it.toRatedNode() },
                 replayed = replayed,
@@ -385,7 +397,7 @@ class MeteringService(
                 ratedCreditsMicros: Long,
                 priceEffectiveFrom: Instant,
                 estRevenueMinor: Long,
-                totalCostUsdMicro: Long,
+                totalCostUsd: UsdMicros,
                 unpricedCalls: Int,
                 nodes: List<RatedNode>,
             ): StoredUsageResult =
@@ -397,7 +409,7 @@ class MeteringService(
                     ratedCreditsMicros = ratedCreditsMicros,
                     priceEffectiveFrom = priceEffectiveFrom,
                     estRevenueMinor = estRevenueMinor,
-                    totalCostUsdMicro = totalCostUsdMicro,
+                    totalCostUsdMicro = totalCostUsd.micros,
                     unpricedCalls = unpricedCalls,
                     nodes =
                         nodes.map {
@@ -409,7 +421,7 @@ class MeteringService(
                                 cacheReadTokens = it.cacheReadTokens,
                                 cacheWriteTokens = it.cacheWriteTokens,
                                 ratedCreditsMicros = it.ratedCredits.micros,
-                                costUsdMicro = it.costUsdMicro,
+                                costUsdMicro = it.costUsd.micros,
                                 costSource = it.costSource,
                                 modelPriceEffectiveFrom = it.modelPriceEffectiveFrom,
                             )

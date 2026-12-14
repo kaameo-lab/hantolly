@@ -22,7 +22,7 @@ internal data class UsageEventInsertRow(
     val priceEffectiveFrom: Instant,
     val ratedCreditsMicros: Long,
     val estRevenueMinor: Long,
-    val totalCostUsdMicro: Long,
+    val totalCostUsd: UsdMicros,
     val unpricedCalls: Int,
     val occurredAt: Instant,
 )
@@ -44,7 +44,7 @@ internal data class LlmUsageInsertRow(
     val cacheWriteTokens: Long,
     val ratedCreditsMicros: Long,
     val modelPriceEffectiveFrom: Instant?,
-    val costUsdMicro: Long,
+    val costUsd: UsdMicros,
     val costSource: CostSource,
     val occurredAt: Instant,
 )
@@ -70,7 +70,7 @@ internal class UsageMeteringRepository(
                 VALUES (
                   :id, :tenantId, :idemKey, :requestId, :customerId, :feature, :memberId,
                   CAST(:tags AS jsonb), :quantity, :ruleType, :priceFrom,
-                  :ratedCredits, :estRevenueMinor, :totalCostUsdMicro, :unpricedCalls, :occurredAt
+                  :ratedCredits, :estRevenueMinor, :totalCostUsd, :unpricedCalls, :occurredAt
                 )
                 """.trimIndent(),
             ).param("id", row.id)
@@ -86,7 +86,7 @@ internal class UsageMeteringRepository(
             .param("priceFrom", OffsetDateTime.ofInstant(row.priceEffectiveFrom, ZoneOffset.UTC))
             .param("ratedCredits", row.ratedCreditsMicros)
             .param("estRevenueMinor", row.estRevenueMinor)
-            .param("totalCostUsdMicro", row.totalCostUsdMicro)
+            .param("totalCostUsd", row.totalCostUsd.micros)
             .param("unpricedCalls", row.unpricedCalls)
             .param("occurredAt", OffsetDateTime.ofInstant(row.occurredAt, ZoneOffset.UTC))
             .update()
@@ -106,7 +106,7 @@ internal class UsageMeteringRepository(
                   :tenantId, :sourceEventId, :usageEventId, :requestId, :customerId, :memberId,
                   :feature, :node, CAST(:tags AS jsonb), :model,
                   :inputTokens, :outputTokens, :cacheReadTokens, :cacheWriteTokens,
-                  :ratedCredits, :modelPriceFrom, :costUsdMicro, :costSource, :occurredAt
+                  :ratedCredits, :modelPriceFrom, :costUsd, :costSource, :occurredAt
                 )
                 ON CONFLICT (tenant_id, source_event_id) DO NOTHING
                 """.trimIndent(),
@@ -131,7 +131,7 @@ internal class UsageMeteringRepository(
                     Types.TIMESTAMP_WITH_TIMEZONE,
                     row.modelPriceEffectiveFrom?.let { OffsetDateTime.ofInstant(it, ZoneOffset.UTC) },
                 ),
-            ).param("costUsdMicro", row.costUsdMicro)
+            ).param("costUsd", row.costUsd.micros)
             .param("costSource", row.costSource.name)
             .param("occurredAt", OffsetDateTime.ofInstant(row.occurredAt, ZoneOffset.UTC))
             .update() == 1

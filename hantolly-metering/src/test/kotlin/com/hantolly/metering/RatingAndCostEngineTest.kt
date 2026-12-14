@@ -143,21 +143,21 @@ class RatingAndCostEngineTest {
         val price =
             ModelPriceVersion(
                 model = "large-model",
-                inputUsdMicroPer1m = 3_000_000L, // $3 / 1M
-                outputUsdMicroPer1m = 15_000_000L, // $15 / 1M
-                cacheReadUsdMicroPer1m = 300_000L, // $0.30 / 1M
-                cacheWriteUsdMicroPer1m = 3_750_000L, // $3.75 / 1M
+                inputUsdPer1m = UsdMicros(3_000_000L), // $3 / 1M
+                outputUsdPer1m = UsdMicros(15_000_000L), // $15 / 1M
+                cacheReadUsdPer1m = UsdMicros(300_000L), // $0.30 / 1M
+                cacheWriteUsdPer1m = UsdMicros(3_750_000L), // $3.75 / 1M
                 effectiveFrom = effectiveFrom,
             )
 
         // 1. REPORTED takes precedence over catalog
         val reported =
             CostCalculator.calculate(
-                UsageNodeInput(model = "large-model", inputTokens = 8_000, outputTokens = 3_500, reportedCostUsdMicro = 99_999L),
+                UsageNodeInput(model = "large-model", inputTokens = 8_000, outputTokens = 3_500, reportedCostUsd = UsdMicros(99_999L)),
                 catalogPrice = price,
             )
         assertEquals(CostSource.REPORTED, reported.costSource)
-        assertEquals(99_999L, reported.costUsdMicro)
+        assertEquals(UsdMicros(99_999L), reported.costUsd)
         assertEquals(null, reported.modelPriceEffectiveFrom)
 
         // 2. COMPUTED from catalog: 8,000 * $3/1M ($0.024 = 24,000) + 3,500 * $15/1M ($0.0525 = 52,500) = 76,500 micro-USD
@@ -167,7 +167,7 @@ class RatingAndCostEngineTest {
                 catalogPrice = price,
             )
         assertEquals(CostSource.COMPUTED, computed.costSource)
-        assertEquals(76_500L, computed.costUsdMicro)
+        assertEquals(UsdMicros(76_500L), computed.costUsd)
         assertEquals(effectiveFrom, computed.modelPriceEffectiveFrom)
 
         // 3. UNPRICED when neither reported cost nor catalog exists
@@ -177,7 +177,7 @@ class RatingAndCostEngineTest {
                 catalogPrice = null,
             )
         assertEquals(CostSource.UNPRICED, unpriced.costSource)
-        assertEquals(0L, unpriced.costUsdMicro)
+        assertEquals(UsdMicros.ZERO, unpriced.costUsd)
         assertEquals(null, unpriced.modelPriceEffectiveFrom)
     }
 

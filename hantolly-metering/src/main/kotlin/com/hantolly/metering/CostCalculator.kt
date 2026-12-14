@@ -4,7 +4,7 @@ import java.math.BigInteger
 import java.time.Instant
 
 data class NodeCostResult(
-    val costUsdMicro: Long,
+    val costUsd: UsdMicros,
     val costSource: CostSource,
     val modelPriceEffectiveFrom: Instant?,
 )
@@ -23,19 +23,19 @@ object CostCalculator {
         outputTokens: Long,
         cacheReadTokens: Long,
         cacheWriteTokens: Long,
-        reportedCostUsdMicro: Long?,
+        reportedCostUsd: UsdMicros?,
         catalogPrice: ModelPriceVersion?,
     ): NodeCostResult {
-        if (reportedCostUsdMicro != null) {
+        if (reportedCostUsd != null) {
             return NodeCostResult(
-                costUsdMicro = reportedCostUsdMicro,
+                costUsd = reportedCostUsd,
                 costSource = CostSource.REPORTED,
                 modelPriceEffectiveFrom = null,
             )
         }
         if (catalogPrice == null) {
             return NodeCostResult(
-                costUsdMicro = 0L,
+                costUsd = UsdMicros.ZERO,
                 costSource = CostSource.UNPRICED,
                 modelPriceEffectiveFrom = null,
             )
@@ -43,12 +43,12 @@ object CostCalculator {
         val numerator =
             BigInteger
                 .valueOf(inputTokens)
-                .multiply(BigInteger.valueOf(catalogPrice.inputUsdMicroPer1m))
-                .add(BigInteger.valueOf(outputTokens).multiply(BigInteger.valueOf(catalogPrice.outputUsdMicroPer1m)))
-                .add(BigInteger.valueOf(cacheReadTokens).multiply(BigInteger.valueOf(catalogPrice.cacheReadUsdMicroPer1m)))
-                .add(BigInteger.valueOf(cacheWriteTokens).multiply(BigInteger.valueOf(catalogPrice.cacheWriteUsdMicroPer1m)))
+                .multiply(BigInteger.valueOf(catalogPrice.inputUsdPer1m.micros))
+                .add(BigInteger.valueOf(outputTokens).multiply(BigInteger.valueOf(catalogPrice.outputUsdPer1m.micros)))
+                .add(BigInteger.valueOf(cacheReadTokens).multiply(BigInteger.valueOf(catalogPrice.cacheReadUsdPer1m.micros)))
+                .add(BigInteger.valueOf(cacheWriteTokens).multiply(BigInteger.valueOf(catalogPrice.cacheWriteUsdPer1m.micros)))
         return NodeCostResult(
-            costUsdMicro = numerator.divide(ONE_MILLION).longValueExact(),
+            costUsd = UsdMicros(numerator.divide(ONE_MILLION).longValueExact()),
             costSource = CostSource.COMPUTED,
             modelPriceEffectiveFrom = catalogPrice.effectiveFrom,
         )
@@ -63,7 +63,7 @@ object CostCalculator {
             outputTokens = node.outputTokens,
             cacheReadTokens = node.cacheReadTokens,
             cacheWriteTokens = node.cacheWriteTokens,
-            reportedCostUsdMicro = node.reportedCostUsdMicro,
+            reportedCostUsd = node.reportedCostUsd,
             catalogPrice = catalogPrice,
         )
 }

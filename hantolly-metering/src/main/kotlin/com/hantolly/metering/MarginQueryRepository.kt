@@ -121,7 +121,7 @@ class MarginQueryRepository(
                     llmCalls = rs.getLong("llm_calls"),
                     ratedCredits = LedgerAmount(rs.getLong("rated_credits")),
                     estRevenueMinor = (rs.getObject("est_revenue_minor") as? Number)?.toLong(),
-                    costUsdMicro = rs.getLong("cost_usd_micro"),
+                    costUsd = UsdMicros(rs.getLong("cost_usd_micro")),
                     unpricedCalls = rs.getLong("unpriced_calls"),
                 )
             }.list()
@@ -192,7 +192,7 @@ class MarginQueryRepository(
                     llmCalls = rs.getLong("llm_calls"),
                     ratedCredits = LedgerAmount(rs.getLong("rated_credits")),
                     estRevenueMinor = (rs.getObject("est_revenue_minor") as? Number)?.toLong(),
-                    costUsdMicro = rs.getLong("cost_usd_micro"),
+                    costUsd = UsdMicros(rs.getLong("cost_usd_micro")),
                     unpricedCalls = rs.getLong("unpriced_calls"),
                 )
             }.list()

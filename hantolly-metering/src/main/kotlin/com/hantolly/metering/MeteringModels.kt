@@ -51,18 +51,14 @@ data class PricingRuleVersion(
 
 data class ModelPriceVersion(
     val model: String,
-    val inputUsdMicroPer1m: Long,
-    val outputUsdMicroPer1m: Long,
-    val cacheReadUsdMicroPer1m: Long = 0L,
-    val cacheWriteUsdMicroPer1m: Long = 0L,
+    val inputUsdPer1m: UsdMicros,
+    val outputUsdPer1m: UsdMicros,
+    val cacheReadUsdPer1m: UsdMicros = UsdMicros.ZERO,
+    val cacheWriteUsdPer1m: UsdMicros = UsdMicros.ZERO,
     val effectiveFrom: Instant,
 ) {
     init {
         require(model.isNotBlank()) { "model must not be blank" }
-        require(inputUsdMicroPer1m >= 0) { "inputUsdMicroPer1m must be non-negative" }
-        require(outputUsdMicroPer1m >= 0) { "outputUsdMicroPer1m must be non-negative" }
-        require(cacheReadUsdMicroPer1m >= 0) { "cacheReadUsdMicroPer1m must be non-negative" }
-        require(cacheWriteUsdMicroPer1m >= 0) { "cacheWriteUsdMicroPer1m must be non-negative" }
     }
 }
 
@@ -107,7 +103,7 @@ data class UsageNodeInput(
     val outputTokens: Long = 0L,
     val cacheReadTokens: Long = 0L,
     val cacheWriteTokens: Long = 0L,
-    val reportedCostUsdMicro: Long? = null,
+    val reportedCostUsd: UsdMicros? = null,
 ) {
     init {
         require(model.isNotBlank()) { "model must not be blank" }
@@ -115,9 +111,6 @@ data class UsageNodeInput(
         require(outputTokens >= 0) { "outputTokens must be non-negative" }
         require(cacheReadTokens >= 0) { "cacheReadTokens must be non-negative" }
         require(cacheWriteTokens >= 0) { "cacheWriteTokens must be non-negative" }
-        require(reportedCostUsdMicro == null || reportedCostUsdMicro >= 0) {
-            "reportedCostUsdMicro must be non-negative"
-        }
     }
 }
 
@@ -129,7 +122,7 @@ data class RatedNode(
     val cacheReadTokens: Long,
     val cacheWriteTokens: Long,
     val ratedCredits: LedgerAmount,
-    val costUsdMicro: Long,
+    val costUsd: UsdMicros,
     val costSource: CostSource,
     val modelPriceEffectiveFrom: Instant?,
 )
@@ -147,7 +140,7 @@ data class RateResult(
     val ruleType: PricingRuleType,
     val ratedCredits: LedgerAmount,
     val priceEffectiveFrom: Instant,
-    val totalCostUsdMicro: Long,
+    val totalCostUsd: UsdMicros,
     val unpricedCalls: Int,
     val nodes: List<RatedNode>,
 )
@@ -180,7 +173,7 @@ data class RecordUsageResult(
     val ratedCredits: LedgerAmount,
     val priceEffectiveFrom: Instant,
     val estRevenueMinor: Long,
-    val totalCostUsdMicro: Long,
+    val totalCostUsd: UsdMicros,
     val unpricedCalls: Int,
     val nodes: List<RatedNode>,
     val replayed: Boolean = false,
@@ -199,7 +192,7 @@ data class LlmUsageEventInput(
     val outputTokens: Long = 0L,
     val cacheReadTokens: Long = 0L,
     val cacheWriteTokens: Long = 0L,
-    val reportedCostUsdMicro: Long? = null,
+    val reportedCostUsd: UsdMicros? = null,
     val occurredAt: Instant? = null,
 ) {
     init {
@@ -209,16 +202,13 @@ data class LlmUsageEventInput(
         require(outputTokens >= 0) { "outputTokens must be non-negative" }
         require(cacheReadTokens >= 0) { "cacheReadTokens must be non-negative" }
         require(cacheWriteTokens >= 0) { "cacheWriteTokens must be non-negative" }
-        require(reportedCostUsdMicro == null || reportedCostUsdMicro >= 0) {
-            "reportedCostUsdMicro must be non-negative"
-        }
     }
 }
 
 data class LlmUsageBatchResult(
     val accepted: Int,
     val duplicates: Int,
-    val totalCostUsdMicro: Long,
+    val totalCostUsd: UsdMicros,
     val unpricedCalls: Int,
 )
 
@@ -321,6 +311,6 @@ data class MarginRow(
     val llmCalls: Long,
     val ratedCredits: LedgerAmount,
     val estRevenueMinor: Long?,
-    val costUsdMicro: Long,
+    val costUsd: UsdMicros,
     val unpricedCalls: Long,
 )
