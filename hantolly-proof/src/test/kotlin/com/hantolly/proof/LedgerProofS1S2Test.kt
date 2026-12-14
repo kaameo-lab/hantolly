@@ -83,8 +83,9 @@ class LedgerProofS1S2Test {
         jdbc = JdbcClient.create(dataSource)
         txManager = DataSourceTransactionManager(dataSource)
         ledger = LedgerEngine(jdbc, txManager)
-        idempotency = IdempotencyGuard(jdbc, txManager)
-        pricingRules = PricingRuleRepository(jdbc)
+        val dsl = transactionAwareDsl(dataSource)
+        idempotency = IdempotencyGuard(dsl, txManager)
+        pricingRules = PricingRuleRepository(dsl)
         invariants = InvariantChecker(jdbc)
     }
 

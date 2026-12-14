@@ -8,6 +8,7 @@ import com.hantolly.metering.PricingRuleType
 import com.hantolly.metering.RatingEngine
 import com.hantolly.metering.UsageNodeInput
 import com.hantolly.metering.UsdMicros
+import org.jooq.DSLContext
 import org.springframework.jdbc.core.simple.JdbcClient
 import java.time.Instant
 import java.util.UUID
@@ -19,9 +20,11 @@ import java.util.UUID
  */
 class MeteringInvariantChecker(
     private val jdbc: JdbcClient,
+    dsl: DSLContext,
 ) {
-    private val pricingRules = PricingRuleRepository(jdbc)
-    private val modelPrices = ModelPriceBookRepository(jdbc)
+    // Invariant SQL stays hand-written; only the price lookups being re-applied reuse the production repositories
+    private val pricingRules = PricingRuleRepository(dsl)
+    private val modelPrices = ModelPriceBookRepository(dsl)
 
     fun checkAll(): List<InvariantViolation> = checkI11() + checkI12()
 

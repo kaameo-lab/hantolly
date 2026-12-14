@@ -72,8 +72,9 @@ class MeteringProofS10S11Test {
 
         jdbc = JdbcClient.create(dataSource)
         val txManager = DataSourceTransactionManager(dataSource)
-        metering = MeteringService(jdbc, txManager)
-        invariants = MeteringInvariantChecker(jdbc)
+        val dsl = transactionAwareDsl(dataSource)
+        metering = MeteringService(dsl, txManager)
+        invariants = MeteringInvariantChecker(jdbc, dsl)
     }
 
     @AfterAll
