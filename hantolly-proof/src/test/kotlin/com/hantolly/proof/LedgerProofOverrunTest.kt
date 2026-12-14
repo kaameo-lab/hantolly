@@ -43,7 +43,7 @@ class LedgerProofOverrunTest {
         @Container
         @JvmStatic
         val postgres: PostgreSQLContainer =
-            PostgreSQLContainer("postgres:16-alpine")
+            PostgreSQLContainer("postgres:18-alpine")
                 .withDatabaseName("hantolly_proof_overrun")
                 .withUsername("hantolly")
                 .withPassword("hantolly")

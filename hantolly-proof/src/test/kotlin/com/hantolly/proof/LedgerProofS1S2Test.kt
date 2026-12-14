@@ -48,7 +48,7 @@ class LedgerProofS1S2Test {
         @Container
         @JvmStatic
         val postgres: PostgreSQLContainer =
-            PostgreSQLContainer("postgres:16-alpine")
+            PostgreSQLContainer("postgres:18-alpine")
                 .withDatabaseName("hantolly_proof")
                 .withUsername("hantolly")
                 .withPassword("hantolly")

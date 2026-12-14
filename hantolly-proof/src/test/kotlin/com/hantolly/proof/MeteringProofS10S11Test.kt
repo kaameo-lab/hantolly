@@ -41,7 +41,7 @@ class MeteringProofS10S11Test {
         @Container
         @JvmStatic
         val postgres: PostgreSQLContainer =
-            PostgreSQLContainer("postgres:16-alpine")
+            PostgreSQLContainer("postgres:18-alpine")
                 .withDatabaseName("hantolly_proof_p1")
                 .withUsername("hantolly")
                 .withPassword("hantolly")
