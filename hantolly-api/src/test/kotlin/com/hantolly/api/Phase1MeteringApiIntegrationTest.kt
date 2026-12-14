@@ -366,9 +366,9 @@ class Phase1MeteringApiIntegrationTest {
         val converted = objectMapper.readValue(convertedJson, MarginQueryResponse::class.java)
         assertEquals(listOf("1400", "1500.5"), converted.displayExchangeRates.map { it.minorPerUsd })
         val convertedReport = converted.rows.first { it.groupKey == "report.generate" }
-        // $0.0775 at KRW 1,400 = 108.5 -> floor 108; margin 250 - 108 = 142
-        assertEquals(108L, convertedReport.costMinor)
-        assertEquals(142L, convertedReport.marginMinor)
+        // $0.0775 at KRW 1,400 = 108.5 (fractions kept); margin 250 - 108.5 = 141.5
+        assertEquals("108.5", convertedReport.costMinor)
+        assertEquals("141.5", convertedReport.marginMinor)
         assertEquals(0L, convertedReport.unconvertedCalls)
 
         // Margin query by node: writer (token rule) has attributed revenue; summarizer (fixed rule) has null revenue

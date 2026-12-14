@@ -80,8 +80,8 @@ internal fun MarginRow.toResponse(): MarginRowResponse =
         estRevenueMinor = estRevenueMinor,
         costUsd = UsdMicroAmount(costUsd.micros).toDecimalString(),
         unpricedCalls = unpricedCalls,
-        costMinor = costMinor,
-        marginMinor = marginMinor,
+        costMinor = costMinor?.toPlainString(),
+        marginMinor = marginMinor?.stripTrailingZeros()?.toPlainString(),
         unconvertedCalls = unconvertedCalls,
     )
 
