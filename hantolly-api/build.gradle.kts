@@ -6,6 +6,7 @@ plugins {
 dependencies {
     implementation(project(":hantolly-api-model"))
     implementation(project(":hantolly-core"))
+    implementation(project(":hantolly-schema"))
     implementation(project(":hantolly-ledger"))
     implementation(project(":hantolly-metering"))
 
