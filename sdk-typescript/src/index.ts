@@ -9,6 +9,7 @@ export type {
   CostSource,
   CustomerResponse,
   CustomerUpsertRequest,
+  DisplayExchangeRate,
   LlmUsageBatchResponse,
   LlmUsageItem,
   MarginQueryParams,

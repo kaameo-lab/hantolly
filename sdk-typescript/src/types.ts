@@ -137,6 +137,18 @@ export interface MarginRowResponse {
   estRevenueMinor: number | null;
   costUsd: string;
   unpricedCalls: number;
+  /** LLM cost in tenant-currency minor units at the display exchange rate; null if any priced call has no rate. */
+  costMinor: number | null;
+  /** estRevenueMinor - costMinor; null when either side is unknown. */
+  marginMinor: number | null;
+  /** Priced LLM calls with no display exchange rate in effect when they occurred. */
+  unconvertedCalls: number;
+}
+
+export interface DisplayExchangeRate {
+  /** Tenant-currency minor units per 1 USD, as a decimal string. */
+  minorPerUsd: string;
+  effectiveFrom: string;
 }
 
 export interface MarginQueryResponse {
@@ -144,6 +156,8 @@ export interface MarginQueryResponse {
   from: string;
   to: string;
   rows: MarginRowResponse[];
+  /** Display exchange rates used for the range, oldest first. */
+  displayExchangeRates: DisplayExchangeRate[];
 }
 
 export interface QueuedUsageJob {
