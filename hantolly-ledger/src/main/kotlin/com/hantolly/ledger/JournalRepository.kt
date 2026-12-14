@@ -1,5 +1,6 @@
 package com.hantolly.ledger
 
+import com.hantolly.core.UuidV7
 import org.springframework.jdbc.core.simple.JdbcClient
 import java.time.Instant
 import java.util.UUID

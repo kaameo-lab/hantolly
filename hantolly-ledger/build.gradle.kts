@@ -11,6 +11,7 @@ dependencyManagement {
 }
 
 dependencies {
+    api(project(":hantolly-core"))
     implementation(libs.spring.jdbc)
     implementation(libs.spring.tx)
 }

@@ -1,5 +1,6 @@
 package com.hantolly.ledger
 
+import com.hantolly.core.LedgerAmount
 import java.util.UUID
 
 sealed class LedgerException(
@@ -28,14 +29,6 @@ class ExceedsReservedQuantityException(
     val reservedQuantity: Long,
     val actualQuantity: Long,
 ) : LedgerException("Actual quantity $actualQuantity exceeds reserved quantity $reservedQuantity")
-
-class PriceNotFoundException(
-    val feature: String,
-) : LedgerException("No effective price configured for feature '$feature'")
-
-class IdempotencyConflictException(
-    val key: String,
-) : LedgerException("Idempotency key '$key' was already used with a different request")
 
 class LotNotFoundException(
     val lotId: UUID,

@@ -1,5 +1,6 @@
 package com.hantolly.ledger
 
+import com.hantolly.core.LedgerAmount
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
