@@ -220,19 +220,7 @@ class LedgerProofWeek2Test {
             ),
         )
 
-        // Online debit exceeding balance must fail without touching balance or creating arrears
-        assertFailsWith<InsufficientBalanceException> {
-            ledger.debit(
-                DebitCommand(
-                    tenantId = tenantId,
-                    customerId = customerId,
-                    feature = "doc.summary",
-                    quantity = 1L,
-                    unitPrice = LedgerAmount(10_000L),
-                    offline = false,
-                ),
-            )
-        }
+        // Online shortfall and overrun handling is covered by LedgerProofOverrunTest (ADR-0008).
 
         val t1 = Instant.now().minus(2, ChronoUnit.HOURS).truncatedTo(ChronoUnit.SECONDS)
         val t2 = Instant.now().minus(1, ChronoUnit.HOURS).truncatedTo(ChronoUnit.SECONDS)
@@ -505,7 +493,7 @@ class LedgerProofWeek2Test {
             )
         }
 
-        // ADJUST: create arrears via offline debit, then positive ADJUST settles arrears, then negative ADJUST deducts
+        // ADJUST: create arrears via offline debit; a free (unpaid) goodwill ADJUST must NOT settle them (ADR-0008)
         ledger.debit(
             DebitCommand(
                 tenantId = tenantId,
@@ -527,9 +515,9 @@ class LedgerProofWeek2Test {
                 ),
             )
         assertNotNull(posAdj.createdLotId)
-        assertEquals(LedgerAmount(5_000L), posAdj.settledArrears)
-        assertEquals(LedgerAmount(15_000L), posAdj.walletBalance)
-        assertEquals(LedgerAmount.ZERO, posAdj.arrearsBalance)
+        assertEquals(LedgerAmount.ZERO, posAdj.settledArrears)
+        assertEquals(LedgerAmount(20_000L), posAdj.walletBalance)
+        assertEquals(LedgerAmount(-5_000L), posAdj.arrearsBalance)
 
         val negAdj =
             ledger.adjust(
@@ -542,7 +530,7 @@ class LedgerProofWeek2Test {
                 ),
             )
         assertNull(negAdj.createdLotId)
-        assertEquals(LedgerAmount(11_000L), negAdj.walletBalance)
+        assertEquals(LedgerAmount(16_000L), negAdj.walletBalance)
 
         assertEquals(emptyList(), invariants.checkAll())
     }

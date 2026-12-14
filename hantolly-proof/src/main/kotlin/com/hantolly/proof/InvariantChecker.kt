@@ -9,7 +9,7 @@ data class InvariantViolation(
 )
 
 /**
- * Executes Phase 1 SQL invariants (I1-I6, I8a, I8b, I9). Every query returning 0 rows means PASS.
+ * Executes ledger SQL invariants (I1-I6, I8a, I8b, I9, I10). Every query returning 0 rows means PASS.
  */
 class InvariantChecker(
     private val jdbc: JdbcClient,
@@ -85,13 +85,26 @@ class InvariantChecker(
                   JOIN journal_txn t ON t.id = c.txn_id
                  WHERE t.type = 'DEBIT' AND l.expires_at IS NOT NULL AND t.created_at > l.expires_at
                 """.trimIndent(),
-            "I9_NO_UNSETTLED_ARREARS_WITH_POSITIVE_WALLET" to
+            // Arrears may coexist with a positive Wallet (promotions, period billing), but only paid lots settle them (ADR-0008).
+            "I9_SETTLE_ONLY_FROM_PAID_LOTS" to
                 """
                 SELECT COUNT(*)
-                  FROM account w
-                  JOIN account ar ON ar.tenant_id = w.tenant_id AND ar.owner_ref = w.owner_ref
-                 WHERE w.kind = 'WALLET' AND ar.kind = 'ARREARS'
-                   AND w.balance > 0 AND ar.balance < 0
+                  FROM lot_consumption c
+                  JOIN journal_txn t ON t.id = c.txn_id
+                  JOIN ledger_lot l ON l.id = c.lot_id
+                 WHERE t.type = 'SETTLE' AND l.paid_minor = 0
+                """.trimIndent(),
+            "I10_ARREARS_ITEMS_MATCH_ACCOUNT" to
+                """
+                WITH open_items AS (
+                  SELECT tenant_id, customer_id, SUM(amount - settled) AS owed
+                    FROM arrears_item
+                   GROUP BY tenant_id, customer_id
+                )
+                SELECT COUNT(*)
+                  FROM account a
+                  LEFT JOIN open_items o ON o.tenant_id = a.tenant_id AND o.customer_id = a.owner_ref
+                 WHERE a.kind = 'ARREARS' AND -a.balance <> COALESCE(o.owed, 0)
                 """.trimIndent(),
         )
 
