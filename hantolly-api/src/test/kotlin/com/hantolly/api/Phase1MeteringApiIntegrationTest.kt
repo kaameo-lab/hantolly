@@ -36,7 +36,7 @@ class Phase1MeteringApiIntegrationTest {
         @ServiceConnection
         @JvmStatic
         val postgres: PostgreSQLContainer =
-            PostgreSQLContainer("postgres:16-alpine")
+            PostgreSQLContainer("postgres:18-alpine")
                 .withDatabaseName("hantolly_api_test")
                 .withUsername("hantolly")
                 .withPassword("hantolly")
