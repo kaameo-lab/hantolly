@@ -22,6 +22,7 @@ class MeteringService(
     val modelPrices: ModelPriceBookRepository = ModelPriceBookRepository(jdbc),
     val planCustomers: PlanCustomerRepository = PlanCustomerRepository(jdbc),
     val marginQueries: MarginQueryRepository = MarginQueryRepository(jdbc),
+    val displayExchangeRates: DisplayExchangeRateRepository = DisplayExchangeRateRepository(jdbc),
     private val idempotencyGuard: IdempotencyGuard = IdempotencyGuard(jdbc, transactionManager),
 ) {
     private val usageRepo = UsageMeteringRepository(jdbc)
@@ -182,7 +183,16 @@ class MeteringService(
         }
     }
 
-    fun queryMargin(query: MarginQuery): List<MarginRow> = marginQueries.query(query)
+    fun upsertDisplayExchangeRate(
+        tenantId: UUID,
+        rate: DisplayExchangeRate,
+    ): DisplayExchangeRate = displayExchangeRates.upsert(tenantId, rate)
+
+    fun queryMargin(query: MarginQuery): MarginReport =
+        MarginReport(
+            rows = marginQueries.query(query),
+            displayExchangeRates = displayExchangeRates.findApplicable(query.tenantId, query.from, query.to),
+        )
 
     private fun persistUsageInActiveTx(cmd: RecordUsageCommand): StoredUsageResult {
         val occurredAt = cmd.occurredAt ?: usageRepo.currentTimestamp()

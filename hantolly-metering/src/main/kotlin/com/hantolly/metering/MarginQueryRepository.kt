@@ -29,7 +29,7 @@ class MarginQueryRepository(
             WITH filtered_ue AS (
               SELECT ue.id, ue.request_id, ue.customer_id, ue.feature, ue.tags,
                      ue.rated_credits, ue.est_revenue_minor, ue.total_cost_usd_micro, ue.unpriced_calls,
-                     c.plan_code,
+                     ue.occurred_at, c.plan_code,
                      CASE
                        WHEN ue.request_id IS NOT NULL
                        THEN ROW_NUMBER() OVER (PARTITION BY ue.request_id ORDER BY ue.id)
@@ -57,7 +57,10 @@ class MarginQueryRepository(
                        WHEN r.override_minor IS NOT NULL AND u.req_rn > 1 THEN 0
                        ELSE u.est_revenue_minor
                      END AS effective_revenue_minor,
-                     (SELECT COUNT(*) FROM llm_usage lu WHERE lu.usage_event_id = u.id) AS call_count
+                     (SELECT COUNT(*) FROM llm_usage lu WHERE lu.usage_event_id = u.id) AS call_count,
+                     (SELECT x.minor_per_usd FROM display_exchange_rate x
+                       WHERE x.tenant_id = :tenantId AND x.effective_from <= u.occurred_at
+                       ORDER BY x.effective_from DESC LIMIT 1) AS fx_rate
                 FROM filtered_ue u
                 LEFT JOIN rev_by_req r ON r.request_id = u.request_id
             ),
@@ -67,7 +70,10 @@ class MarginQueryRepository(
                      c.plan_code,
                      lu.tags,
                      lu.cost_usd_micro,
-                     CASE WHEN lu.cost_source = 'UNPRICED' THEN 1 ELSE 0 END AS unpriced_flag
+                     CASE WHEN lu.cost_source = 'UNPRICED' THEN 1 ELSE 0 END AS unpriced_flag,
+                     (SELECT x.minor_per_usd FROM display_exchange_rate x
+                       WHERE x.tenant_id = :tenantId AND x.effective_from <= lu.occurred_at
+                       ORDER BY x.effective_from DESC LIMIT 1) AS fx_rate
                 FROM llm_usage lu
                 LEFT JOIN customer c
                   ON c.tenant_id = lu.tenant_id AND c.customer_id = lu.customer_id
@@ -85,7 +91,11 @@ class MarginQueryRepository(
                      u.rated_credits::bigint AS credits,
                      u.effective_revenue_minor::bigint AS rev_minor,
                      u.total_cost_usd_micro::bigint AS cost_micro,
-                     u.unpriced_calls::bigint AS unpriced_cnt
+                     u.unpriced_calls::bigint AS unpriced_cnt,
+                     CASE WHEN u.fx_rate IS NULL THEN 0
+                          ELSE FLOOR(u.total_cost_usd_micro::numeric * u.fx_rate / 1000000) END::bigint AS cost_minor,
+                     CASE WHEN u.fx_rate IS NULL AND u.total_cost_usd_micro > 0
+                          THEN u.call_count - u.unpriced_calls ELSE 0 END::bigint AS unconverted_cnt
                 FROM effective_ue u
               UNION ALL
               SELECT ${groupExpr.replace("u.", "s.")} AS group_key,
@@ -94,7 +104,10 @@ class MarginQueryRepository(
                      0::bigint AS credits,
                      0::bigint AS rev_minor,
                      s.cost_usd_micro::bigint AS cost_micro,
-                     s.unpriced_flag::bigint AS unpriced_cnt
+                     s.unpriced_flag::bigint AS unpriced_cnt,
+                     CASE WHEN s.fx_rate IS NULL THEN 0
+                          ELSE FLOOR(s.cost_usd_micro::numeric * s.fx_rate / 1000000) END::bigint AS cost_minor,
+                     CASE WHEN s.fx_rate IS NULL AND s.cost_usd_micro > 0 THEN 1 ELSE 0 END::bigint AS unconverted_cnt
                 FROM standalone_llm s
             )
             SELECT group_key,
@@ -103,7 +116,9 @@ class MarginQueryRepository(
                    SUM(credits)::bigint AS rated_credits,
                    SUM(rev_minor)::bigint AS est_revenue_minor,
                    SUM(cost_micro)::bigint AS cost_usd_micro,
-                   SUM(unpriced_cnt)::bigint AS unpriced_calls
+                   SUM(unpriced_cnt)::bigint AS unpriced_calls,
+                   SUM(unconverted_cnt)::bigint AS unconverted_calls,
+                   CASE WHEN SUM(unconverted_cnt) > 0 THEN NULL ELSE SUM(cost_minor) END::bigint AS cost_minor
               FROM combined
              GROUP BY group_key
              ORDER BY cost_usd_micro DESC, group_key ASC
@@ -123,6 +138,8 @@ class MarginQueryRepository(
                     estRevenueMinor = (rs.getObject("est_revenue_minor") as? Number)?.toLong(),
                     costUsd = UsdMicros(rs.getLong("cost_usd_micro")),
                     unpricedCalls = rs.getLong("unpriced_calls"),
+                    costMinor = (rs.getObject("cost_minor") as? Number)?.toLong(),
+                    unconvertedCalls = rs.getLong("unconverted_calls"),
                 )
             }.list()
     }
@@ -172,9 +189,18 @@ class MarginQueryRepository(
                      )::bigint
                    END AS est_revenue_minor,
                    SUM(lu.cost_usd_micro)::bigint AS cost_usd_micro,
-                   SUM(CASE WHEN lu.cost_source = 'UNPRICED' THEN 1 ELSE 0 END)::bigint AS unpriced_calls
+                   SUM(CASE WHEN lu.cost_source = 'UNPRICED' THEN 1 ELSE 0 END)::bigint AS unpriced_calls,
+                   SUM(CASE WHEN fx.minor_per_usd IS NULL AND lu.cost_usd_micro > 0 THEN 1 ELSE 0 END)::bigint AS unconverted_calls,
+                   CASE
+                     WHEN BOOL_OR(fx.minor_per_usd IS NULL AND lu.cost_usd_micro > 0) THEN NULL
+                     ELSE SUM(CASE WHEN fx.minor_per_usd IS NULL THEN 0
+                                   ELSE FLOOR(lu.cost_usd_micro::numeric * fx.minor_per_usd / 1000000) END)
+                   END::bigint AS cost_minor
               FROM llm_usage lu
               LEFT JOIN effective_ue eu ON eu.id = lu.usage_event_id
+              LEFT JOIN LATERAL (SELECT x.minor_per_usd FROM display_exchange_rate x
+                       WHERE x.tenant_id = :tenantId AND x.effective_from <= lu.occurred_at
+                       ORDER BY x.effective_from DESC LIMIT 1) fx(minor_per_usd) ON TRUE
              WHERE lu.tenant_id = :tenantId
                AND lu.occurred_at >= :from AND lu.occurred_at < :to
                AND (CAST(:feature AS text) IS NULL OR lu.feature = :feature)
@@ -194,6 +220,8 @@ class MarginQueryRepository(
                     estRevenueMinor = (rs.getObject("est_revenue_minor") as? Number)?.toLong(),
                     costUsd = UsdMicros(rs.getLong("cost_usd_micro")),
                     unpricedCalls = rs.getLong("unpriced_calls"),
+                    costMinor = (rs.getObject("cost_minor") as? Number)?.toLong(),
+                    unconvertedCalls = rs.getLong("unconverted_calls"),
                 )
             }.list()
     }

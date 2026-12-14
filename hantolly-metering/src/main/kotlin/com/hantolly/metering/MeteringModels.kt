@@ -305,6 +305,18 @@ data class MarginQuery(
     }
 }
 
+/**
+ * Tenant-set USD -> tenant-currency rate (minor units per 1 USD) used only to display margin (ADR-0007).
+ */
+data class DisplayExchangeRate(
+    val effectiveFrom: Instant,
+    val minorPerUsd: BigDecimal,
+) {
+    init {
+        require(minorPerUsd > BigDecimal.ZERO) { "Invalid display exchange rate $minorPerUsd: must be positive" }
+    }
+}
+
 data class MarginRow(
     val groupKey: String,
     val requests: Long,
@@ -313,4 +325,16 @@ data class MarginRow(
     val estRevenueMinor: Long?,
     val costUsd: UsdMicros,
     val unpricedCalls: Long,
+    /** LLM cost in tenant-currency minor units at each request's Display Exchange Rate; null if any priced call lacks a rate. */
+    val costMinor: Long? = null,
+    /** Priced LLM calls with no Display Exchange Rate in effect when they occurred. */
+    val unconvertedCalls: Long = 0L,
+) {
+    val marginMinor: Long?
+        get() = if (estRevenueMinor != null && costMinor != null) Math.subtractExact(estRevenueMinor, costMinor) else null
+}
+
+data class MarginReport(
+    val rows: List<MarginRow>,
+    val displayExchangeRates: List<DisplayExchangeRate>,
 )
