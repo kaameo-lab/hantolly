@@ -20,12 +20,29 @@ enum class ErrorCode(
     RESERVATION_EXPIRED("reservation-expired", "Reservation Expired"),
     RESERVATION_ALREADY_FINALIZED("reservation-already-finalized", "Reservation Already Finalized"),
     REFUND_EXCEEDS_PAID("refund-exceeds-paid", "Refund Exceeds Paid Amount"),
+    NOT_FOUND("not-found", "Not Found"),
+    METHOD_NOT_ALLOWED("method-not-allowed", "Method Not Allowed"),
+    NOT_ACCEPTABLE("not-acceptable", "Not Acceptable"),
+    UNSUPPORTED_MEDIA_TYPE("unsupported-media-type", "Unsupported Media Type"),
+    INTERNAL_ERROR("internal-error", "Internal Server Error"),
     ;
 
     fun problemTypeUri(): String = "$PROBLEM_TYPE_BASE/$slug"
 
     companion object {
         const val PROBLEM_TYPE_BASE: String = "https://hantolly.com/errors"
+
+        /** Fallback code for errors raised by the web framework itself rather than by Hantolly code. */
+        fun forStatus(status: Int): ErrorCode =
+            when (status) {
+                401 -> UNAUTHORIZED
+                404 -> NOT_FOUND
+                405 -> METHOD_NOT_ALLOWED
+                406 -> NOT_ACCEPTABLE
+                415 -> UNSUPPORTED_MEDIA_TYPE
+                in 500..599 -> INTERNAL_ERROR
+                else -> VALIDATION_ERROR
+            }
     }
 }
 
