@@ -49,6 +49,7 @@ internal data class RefundLotRow(
 )
 
 internal data class ArrearsRow(
+    val id: Long,
     val txnId: UUID,
     val feature: String,
     val amount: Long,
@@ -301,15 +302,18 @@ internal class LedgerLotRepository(
         customerId: String,
         feature: String,
         amount: Long,
+        reason: ArrearsReason,
         occurredAt: Instant? = null,
     ) {
         jdbc
             .sql(
                 """
-                INSERT INTO arrears_item (txn_id, tenant_id, customer_id, feature, amount, settled, occurred_at)
-                VALUES (:txnId, :tenantId, :customerId, :feature, :amount, 0, COALESCE(CAST(:occurredAt AS timestamptz), now()))
+                INSERT INTO arrears_item (txn_id, tenant_id, customer_id, feature, amount, settled, occurred_at, reason)
+                VALUES (:txnId, :tenantId, :customerId, :feature, :amount, 0,
+                        COALESCE(CAST(:occurredAt AS timestamptz), now()), :reason)
                 """.trimIndent(),
             ).param("txnId", txnId)
+            .param("reason", reason.name)
             .param("tenantId", tenantId)
             .param("customerId", customerId)
             .param("feature", feature)
@@ -325,16 +329,17 @@ internal class LedgerLotRepository(
         jdbc
             .sql(
                 """
-                SELECT txn_id, feature, amount, settled, occurred_at
+                SELECT id, txn_id, feature, amount, settled, occurred_at
                   FROM arrears_item
                  WHERE tenant_id = :tenantId AND customer_id = :customerId AND settled < amount
-                 ORDER BY txn_id ASC
+                 ORDER BY txn_id ASC, id ASC
                  FOR UPDATE
                 """.trimIndent(),
             ).param("tenantId", tenantId)
             .param("customerId", customerId)
             .query { rs, _ ->
                 ArrearsRow(
+                    id = rs.getLong("id"),
                     txnId = rs.getObject("txn_id", UUID::class.java),
                     feature = rs.getString("feature"),
                     amount = rs.getLong("amount"),
@@ -344,13 +349,57 @@ internal class LedgerLotRepository(
             }.list()
 
     fun incrementArrearsSettled(
-        txnId: UUID,
+        itemId: Long,
         paid: Long,
     ) {
         jdbc
-            .sql("UPDATE arrears_item SET settled = settled + :paid WHERE txn_id = :txnId")
+            .sql("UPDATE arrears_item SET settled = settled + :paid WHERE id = :id")
             .param("paid", paid)
-            .param("txnId", txnId)
+            .param("id", itemId)
+            .update()
+    }
+
+    /** Outstanding Arrears that count toward the shortfall limit (everything except outage Arrears). */
+    fun sumOutstandingNonOutageArrears(
+        tenantId: UUID,
+        customerId: String,
+    ): Long =
+        jdbc
+            .sql(
+                """
+                SELECT COALESCE(SUM(amount - settled), 0)
+                  FROM arrears_item
+                 WHERE tenant_id = :tenantId AND customer_id = :customerId
+                   AND settled < amount AND reason <> 'OUTAGE'
+                """.trimIndent(),
+            ).param("tenantId", tenantId)
+            .param("customerId", customerId)
+            .query(Long::class.java)
+            .single()
+
+    fun insertUncollected(
+        tenantId: UUID,
+        customerId: String,
+        feature: String,
+        txnId: UUID?,
+        reservationId: UUID?,
+        amount: Long,
+        occurredAt: Instant?,
+    ) {
+        jdbc
+            .sql(
+                """
+                INSERT INTO uncollected_usage (tenant_id, customer_id, feature, txn_id, reservation_id, amount, occurred_at)
+                VALUES (:tenantId, :customerId, :feature, :txnId, :reservationId, :amount,
+                        COALESCE(CAST(:occurredAt AS timestamptz), now()))
+                """.trimIndent(),
+            ).param("tenantId", tenantId)
+            .param("customerId", customerId)
+            .param("feature", feature)
+            .param("txnId", SqlParameterValue(Types.OTHER, txnId))
+            .param("reservationId", SqlParameterValue(Types.OTHER, reservationId))
+            .param("amount", amount)
+            .param("occurredAt", nullableTimestampParam(occurredAt))
             .update()
     }
 

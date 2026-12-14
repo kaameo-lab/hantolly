@@ -10,6 +10,8 @@ import java.util.UUID
 
 internal data class ReservationRow(
     val id: UUID,
+    val tenantId: UUID,
+    val customerId: String,
     val feature: String,
     val quantity: Long,
     val unitPrice: Long,
@@ -89,7 +91,7 @@ internal class ReservationRepository(
         jdbc
             .sql(
                 """
-                SELECT id, feature, quantity, unit_price, amount, status
+                SELECT id, tenant_id, customer_id, feature, quantity, unit_price, amount, status
                   FROM reservation
                  WHERE id = :id AND tenant_id = :tenantId
                  FOR UPDATE
@@ -107,7 +109,7 @@ internal class ReservationRepository(
         jdbc
             .sql(
                 """
-                SELECT id, feature, quantity, unit_price, amount, status
+                SELECT id, tenant_id, customer_id, feature, quantity, unit_price, amount, status
                   FROM reservation
                  WHERE tenant_id = :tenantId AND customer_id = :customerId AND idem_key = :originKey
                  FOR UPDATE
@@ -179,6 +181,8 @@ internal class ReservationRepository(
     private fun mapReservation(rs: ResultSet): ReservationRow =
         ReservationRow(
             id = rs.getObject("id", UUID::class.java),
+            tenantId = rs.getObject("tenant_id", UUID::class.java),
+            customerId = rs.getString("customer_id"),
             feature = rs.getString("feature"),
             quantity = rs.getLong("quantity"),
             unitPrice = rs.getLong("unit_price"),

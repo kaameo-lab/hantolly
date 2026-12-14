@@ -12,6 +12,11 @@ data class GrantCommand(
     val expiresAt: Instant? = null,
     val sourceType: LotSourceType,
     val sourceRef: String? = null,
+    /**
+     * Whether the customer's settlement method is next-grant offset. Even then, only a paid lot
+     * ([paidMinor] > 0) settles Arrears; free lots such as promotions never do (ADR-0008).
+     */
+    val settleArrearsFirst: Boolean = true,
 ) {
     init {
         require(amount.micros > 0) { "Grant amount must be positive" }
@@ -55,16 +60,30 @@ data class ReserveResult(
 data class CommitCommand(
     val tenantId: UUID,
     val reservationId: UUID,
+    /** May exceed the reserved quantity; the overflow is charged from the Wallet, then Arrears, then the overrun policy. */
     val quantityActual: Long? = null,
     val requestId: String? = null,
-)
+    /** Shortfall policy: Arrears allowed beyond the Wallet, excluding outage Arrears. Zero means block. */
+    val shortfallLimit: LedgerAmount = LedgerAmount.ZERO,
+    val overrunPolicy: OverrunPolicy = OverrunPolicy.WRITE_OFF,
+) {
+    init {
+        require(quantityActual == null || quantityActual >= 0) { "quantityActual must be non-negative" }
+        require(shortfallLimit.micros >= 0) { "shortfallLimit must be non-negative" }
+    }
+}
 
 data class CommitResult(
     val txnId: UUID?,
+    /** Everything the ledger charged: held units used plus overflow covered by the Wallet or Arrears. */
     val committedAmount: LedgerAmount,
     val releasedAmount: LedgerAmount,
     val recognizedMinor: Long,
     val walletBalance: LedgerAmount,
+    val overflowFromWallet: LedgerAmount = LedgerAmount.ZERO,
+    val addedToArrears: LedgerAmount = LedgerAmount.ZERO,
+    val uncollected: LedgerAmount = LedgerAmount.ZERO,
+    val arrearsBalance: LedgerAmount = LedgerAmount.ZERO,
 )
 
 data class ReleaseCommand(
@@ -90,10 +109,14 @@ data class DebitCommand(
     val offline: Boolean = false,
     val occurredAt: Instant? = null,
     val requestId: String? = null,
+    /** Shortfall policy: Arrears allowed beyond the Wallet, excluding outage Arrears. Zero means block. */
+    val shortfallLimit: LedgerAmount = LedgerAmount.ZERO,
+    val overrunPolicy: OverrunPolicy = OverrunPolicy.WRITE_OFF,
 ) {
     init {
         require(quantity > 0) { "quantity must be positive" }
         require(unitPrice.micros >= 0) { "unitPrice must be non-negative" }
+        require(shortfallLimit.micros >= 0) { "shortfallLimit must be non-negative" }
     }
 }
 
@@ -105,6 +128,7 @@ data class DebitResult(
     val walletBalance: LedgerAmount,
     val arrearsBalance: LedgerAmount,
     val reconciledReservationId: UUID? = null,
+    val uncollected: LedgerAmount = LedgerAmount.ZERO,
 )
 
 data class RefundCommand(
@@ -140,6 +164,8 @@ data class AdjustCommand(
     val expiresAt: Instant? = null,
     val actor: String,
     val reason: String,
+    /** Same rule as [GrantCommand.settleArrearsFirst]: only a paid positive adjustment settles Arrears. */
+    val settleArrearsFirst: Boolean = true,
 ) {
     init {
         require(delta.micros != 0L) { "Adjustment delta must be non-zero" }

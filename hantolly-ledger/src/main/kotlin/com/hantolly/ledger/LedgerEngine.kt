@@ -65,16 +65,18 @@ class LedgerEngine(
                 )
 
             val settlement =
-                settleArrearsFromLot(
-                    SettlementContext(
-                        tenantId = cmd.tenantId,
-                        customerId = cmd.customerId,
-                        accounts = accounts,
-                        walletBalance = walletAfterGrant,
-                        lotId = lotId,
-                        lotGrantedMicros = cmd.amount.micros,
-                        lotPaidMinor = cmd.paidMinor,
-                    ),
+                settleArrearsIfEligible(
+                    settleArrearsFirst = cmd.settleArrearsFirst,
+                    ctx =
+                        SettlementContext(
+                            tenantId = cmd.tenantId,
+                            customerId = cmd.customerId,
+                            accounts = accounts,
+                            walletBalance = walletAfterGrant,
+                            lotId = lotId,
+                            lotGrantedMicros = cmd.amount.micros,
+                            lotPaidMinor = cmd.paidMinor,
+                        ),
                 )
 
             journalRepo.recordGrantedOutbox(
@@ -151,11 +153,12 @@ class LedgerEngine(
         readCommittedTx.execute {
             val (accounts, res) = lockHeldReservation(cmd.tenantId, cmd.reservationId)
             commitLocked(
-                tenantId = cmd.tenantId,
                 accounts = accounts,
                 res = res,
                 quantityActual = cmd.quantityActual,
                 requestId = cmd.requestId,
+                coverage = ShortfallCoverage(cmd.shortfallLimit.micros, cmd.overrunPolicy, offline = false),
+                occurredAt = null,
             )
         }
 
@@ -220,37 +223,34 @@ class LedgerEngine(
                 )
             }
 
-            val fromWallet = minOf(currentWallet, required.micros)
-            val toArrears = Math.subtractExact(required.micros, fromWallet)
-            if (!cmd.offline && toArrears > 0L) {
-                throw InsufficientBalanceException(LedgerAmount(currentWallet), required)
+            val coverage = ShortfallCoverage(cmd.shortfallLimit.micros, cmd.overrunPolicy, cmd.offline)
+            val split = splitCharge(cmd.tenantId, cmd.customerId, currentWallet, required.micros, coverage)
+            val txnId =
+                if (split.collected > 0L) {
+                    journalRepo.insertTxn(cmd.tenantId, TxnType.DEBIT, refId = cmd.requestId ?: cmd.originKey)
+                } else {
+                    null
+                }
+            if (txnId != null) {
+                val consumedAccountId = accountRepo.ensureSystemAccount(cmd.tenantId, AccountKind.CONSUMED, cmd.feature)
+                journalRepo.insertEntry(txnId, consumedAccountId, split.collected)
             }
-
-            val txnId = journalRepo.insertTxn(cmd.tenantId, TxnType.DEBIT, refId = cmd.requestId ?: cmd.originKey)
-            val consumedAccountId = accountRepo.ensureSystemAccount(cmd.tenantId, AccountKind.CONSUMED, cmd.feature)
-            journalRepo.insertEntry(txnId, consumedAccountId, required.micros)
-
-            val totalRecognized =
-                if (fromWallet > 0L) {
-                    consumeLotsForDebit(cmd, txnId, accounts.walletId, currentWallet, fromWallet)
-                } else {
-                    0L
-                }
-
-            val newArrears =
-                if (toArrears > 0L) {
-                    recordDebitArrears(cmd, txnId, accounts, toArrears)
-                } else {
-                    currentArrears
-                }
+            val applied =
+                applyCharge(
+                    target = ChargeTarget(cmd.tenantId, cmd.customerId, cmd.feature, cmd.occurredAt, txnId, reservationId = null),
+                    accounts = accounts,
+                    currentWallet = currentWallet,
+                    split = split,
+                )
 
             DebitResult(
                 txnId = txnId,
-                debitedFromWallet = LedgerAmount(fromWallet),
-                addedToArrears = LedgerAmount(toArrears),
-                recognizedMinor = totalRecognized,
-                walletBalance = LedgerAmount(Math.subtractExact(currentWallet, fromWallet)),
-                arrearsBalance = LedgerAmount(newArrears),
+                debitedFromWallet = LedgerAmount(split.fromWallet),
+                addedToArrears = LedgerAmount(split.toArrears),
+                recognizedMinor = applied.recognizedMinor,
+                walletBalance = LedgerAmount(Math.subtractExact(currentWallet, split.fromWallet)),
+                arrearsBalance = LedgerAmount(applied.arrearsBalance),
+                uncollected = LedgerAmount(split.uncollected),
             )
         }
 
@@ -368,7 +368,7 @@ class LedgerEngine(
                 tenantId = tenantId,
                 customerId = customerId,
                 lockHold = true,
-                lockArrears = false,
+                lockArrears = true,
             )
         val res = reservationRepo.lockForUpdate(tenantId, reservationId)
         when (res.status) {
@@ -405,51 +405,137 @@ class LedgerEngine(
     }
 
     private fun commitLocked(
-        tenantId: UUID,
         accounts: LockedCustomerAccounts,
         res: ReservationRow,
         quantityActual: Long?,
         requestId: String?,
+        coverage: ShortfallCoverage,
+        occurredAt: Instant?,
     ): CommitResult {
         val qtyActual = quantityActual ?: res.quantity
-        if (qtyActual < 0L || qtyActual > res.quantity) {
-            throw ExceedsReservedQuantityException(res.quantity, qtyActual)
-        }
-
-        val commitAmt = Math.multiplyExact(qtyActual, res.unitPrice)
-        val releaseAmt = Math.subtractExact(res.amount, commitAmt)
+        val actualAmt = Math.multiplyExact(qtyActual, res.unitPrice)
+        val fromHold = minOf(actualAmt, res.amount)
+        val releaseAmt = Math.subtractExact(res.amount, fromHold)
+        val overflow = Math.subtractExact(actualAmt, fromHold)
         val holds = reservationRepo.findLotHolds(res.id)
         val lockedLots = lotRepo.lockLotsById(holds.map { it.lotId })
 
         // Release excess in reverse hold_order (latest-expiring lot first)
         val releaseOutcome = releaseLotHolds(holds.asReversed(), lockedLots, releaseAmt)
         val consumptions = consumeRemainingHolds(holds, lockedLots, releaseOutcome.releasedByLot)
-        val totalRecognized = consumptions.sumOf { it.revenueMinor }
+        val heldRecognized = consumptions.sumOf { it.revenueMinor }
 
-        val newWalletBalance = Math.addExact(accounts.walletBalance, releaseOutcome.returnedToWallet)
+        var walletBalance = Math.addExact(accounts.walletBalance, releaseOutcome.returnedToWallet)
         if (res.amount > 0L) {
             accountRepo.addBalance(accounts.requireHoldId(), -res.amount)
         }
         if (releaseOutcome.returnedToWallet > 0L) {
-            accountRepo.updateBalance(accounts.walletId, newWalletBalance)
+            accountRepo.updateBalance(accounts.walletId, walletBalance)
         }
+
+        // Usage beyond the reservation: Wallet first, then the shortfall limit, then the overrun policy (ADR-0008)
+        val split =
+            if (overflow > 0L) {
+                walletBalance = Math.subtractExact(walletBalance, expireOverdueLots(res.tenantId, res.customerId, accounts.walletId))
+                splitCharge(res.tenantId, res.customerId, walletBalance, overflow, coverage)
+            } else {
+                ChargeSplit.NONE
+            }
 
         val commitTxnId =
             if (res.amount > 0L) {
-                recordCommitJournal(tenantId, res, accounts, commitAmt, releaseOutcome, consumptions)
+                recordCommitJournal(res, accounts, fromHold, split.collected, releaseOutcome, consumptions)
             } else {
                 null
             }
+        val applied =
+            applyCharge(
+                target = ChargeTarget(res.tenantId, res.customerId, res.feature, occurredAt, commitTxnId, res.id),
+                accounts = accounts,
+                currentWallet = walletBalance,
+                split = split,
+            )
 
-        reservationRepo.markFinalized(res.id, ReservationStatus.COMMITTED, commitAmt, requestId)
+        val charged = Math.addExact(fromHold, split.collected)
+        reservationRepo.markFinalized(res.id, ReservationStatus.COMMITTED, charged, requestId)
 
         return CommitResult(
             txnId = commitTxnId,
-            committedAmount = LedgerAmount(commitAmt),
+            committedAmount = LedgerAmount(charged),
             releasedAmount = LedgerAmount(releaseAmt),
-            recognizedMinor = totalRecognized,
-            walletBalance = LedgerAmount(newWalletBalance),
+            recognizedMinor = Math.addExact(heldRecognized, applied.recognizedMinor),
+            walletBalance = LedgerAmount(Math.subtractExact(walletBalance, split.fromWallet)),
+            overflowFromWallet = LedgerAmount(split.fromWallet),
+            addedToArrears = LedgerAmount(split.toArrears),
+            uncollected = LedgerAmount(split.uncollected),
+            arrearsBalance = LedgerAmount(applied.arrearsBalance),
         )
+    }
+
+    /** Splits a charge into Wallet, Arrears by reason, and uncollected usage without touching any row. */
+    private fun splitCharge(
+        tenantId: UUID,
+        customerId: String,
+        currentWallet: Long,
+        required: Long,
+        coverage: ShortfallCoverage,
+    ): ChargeSplit {
+        val fromWallet = minOf(maxOf(currentWallet, 0L), required)
+        var rest = Math.subtractExact(required, fromWallet)
+        if (rest == 0L) return ChargeSplit(fromWallet, emptyList(), 0L)
+        if (coverage.offline) return ChargeSplit(fromWallet, listOf(ArrearsReason.OUTAGE to rest), 0L)
+
+        val items = mutableListOf<Pair<ArrearsReason, Long>>()
+        val outstanding = lotRepo.sumOutstandingNonOutageArrears(tenantId, customerId)
+        val headroom = maxOf(0L, Math.subtractExact(coverage.shortfallLimit, outstanding))
+        val shortfall = minOf(rest, headroom)
+        if (shortfall > 0L) {
+            items += ArrearsReason.SHORTFALL to shortfall
+            rest -= shortfall
+        }
+        if (rest > 0L && coverage.overrunPolicy == OverrunPolicy.KEEP_AS_ARREARS) {
+            items += ArrearsReason.OVERRUN to rest
+            rest = 0L
+        }
+        return ChargeSplit(fromWallet, items, rest)
+    }
+
+    /** Applies a [ChargeSplit]: consumes Wallet lots FIFO, books Arrears items, and records uncollected usage. */
+    private fun applyCharge(
+        target: ChargeTarget,
+        accounts: LockedCustomerAccounts,
+        currentWallet: Long,
+        split: ChargeSplit,
+    ): AppliedCharge {
+        val recognized =
+            if (split.fromWallet > 0L) {
+                consumeWalletLots(target, accounts.walletId, currentWallet, split.fromWallet)
+            } else {
+                0L
+            }
+        var arrearsBalance = accounts.requireArrearsBalance()
+        if (split.toArrears > 0L) {
+            val txnId = checkNotNull(target.txnId) { "Arrears require a journal transaction" }
+            arrearsBalance = Math.subtractExact(arrearsBalance, split.toArrears)
+            val arrearsId = accounts.requireArrearsId()
+            accountRepo.updateBalance(arrearsId, arrearsBalance)
+            journalRepo.insertEntry(txnId, arrearsId, -split.toArrears)
+            for ((reason, amount) in split.arrears) {
+                lotRepo.insertArrearsItem(txnId, target.tenantId, target.customerId, target.feature, amount, reason, target.occurredAt)
+            }
+        }
+        if (split.uncollected > 0L) {
+            lotRepo.insertUncollected(
+                tenantId = target.tenantId,
+                customerId = target.customerId,
+                feature = target.feature,
+                txnId = target.txnId,
+                reservationId = target.reservationId,
+                amount = split.uncollected,
+                occurredAt = target.occurredAt,
+            )
+        }
+        return AppliedCharge(recognized, arrearsBalance)
     }
 
     private fun releaseLotHolds(
@@ -506,18 +592,20 @@ class LedgerEngine(
     }
 
     private fun recordCommitJournal(
-        tenantId: UUID,
         res: ReservationRow,
         accounts: LockedCustomerAccounts,
-        commitAmt: Long,
+        fromHold: Long,
+        overflowCollected: Long,
         releaseOutcome: HoldReleaseOutcome,
         consumptions: List<ConsumedLotSlice>,
     ): UUID {
+        val tenantId = res.tenantId
         val txnId = journalRepo.insertTxn(tenantId, TxnType.COMMIT, refId = res.id.toString())
         journalRepo.insertEntry(txnId, accounts.requireHoldId(), -res.amount)
-        if (commitAmt > 0L) {
+        val consumedTotal = Math.addExact(fromHold, overflowCollected)
+        if (consumedTotal > 0L) {
             val consumedAccountId = accountRepo.ensureSystemAccount(tenantId, AccountKind.CONSUMED, res.feature)
-            journalRepo.insertEntry(txnId, consumedAccountId, commitAmt)
+            journalRepo.insertEntry(txnId, consumedAccountId, consumedTotal)
         }
         if (releaseOutcome.returnedToWallet > 0L) {
             journalRepo.insertEntry(txnId, accounts.walletId, releaseOutcome.returnedToWallet)
@@ -561,15 +649,24 @@ class LedgerEngine(
         val existingRes = reservationRepo.lockByOriginKey(cmd.tenantId, cmd.customerId, cmd.originKey) ?: return null
         return when (existingRes.status) {
             ReservationStatus.HELD -> {
-                val committed = commitLocked(cmd.tenantId, accounts, existingRes, cmd.quantity, cmd.requestId)
+                val committed =
+                    commitLocked(
+                        accounts = accounts,
+                        res = existingRes,
+                        quantityActual = cmd.quantity,
+                        requestId = cmd.requestId,
+                        coverage = ShortfallCoverage(cmd.shortfallLimit.micros, cmd.overrunPolicy, offline = true),
+                        occurredAt = cmd.occurredAt,
+                    )
                 DebitResult(
                     txnId = committed.txnId,
-                    debitedFromWallet = committed.committedAmount,
-                    addedToArrears = LedgerAmount.ZERO,
+                    debitedFromWallet = LedgerAmount(Math.subtractExact(committed.committedAmount.micros, committed.addedToArrears.micros)),
+                    addedToArrears = committed.addedToArrears,
                     recognizedMinor = committed.recognizedMinor,
                     walletBalance = committed.walletBalance,
-                    arrearsBalance = LedgerAmount(accounts.requireArrearsBalance()),
+                    arrearsBalance = committed.arrearsBalance,
                     reconciledReservationId = existingRes.id,
+                    uncollected = committed.uncollected,
                 )
             }
 
@@ -591,17 +688,17 @@ class LedgerEngine(
         }
     }
 
-    private fun consumeLotsForDebit(
-        cmd: DebitCommand,
-        txnId: UUID,
+    private fun consumeWalletLots(
+        target: ChargeTarget,
         walletId: Long,
         currentWallet: Long,
         fromWallet: Long,
     ): Long {
+        val txnId = checkNotNull(target.txnId) { "Wallet consumption requires a journal transaction" }
         var remaining = fromWallet
         var totalRecognized = 0L
 
-        for (lot in lotRepo.lockActiveLotsFifo(cmd.tenantId, cmd.customerId)) {
+        for (lot in lotRepo.lockActiveLotsFifo(target.tenantId, target.customerId)) {
             if (remaining <= 0L) break
             val take = minOf(remaining, lot.available)
             val newConsumed = Math.addExact(lot.consumed, take)
@@ -614,7 +711,7 @@ class LedgerEngine(
                 )
             lotRepo.consumeFromAvailable(lot.id, take, newConsumed, newRec)
             lotRepo.insertConsumption(
-                LotConsumptionInsert(txnId, lot.id, cmd.feature, take, deltaRev, cmd.occurredAt),
+                LotConsumptionInsert(txnId, lot.id, target.feature, take, deltaRev, target.occurredAt),
             )
             totalRecognized = Math.addExact(totalRecognized, deltaRev)
             remaining -= take
@@ -624,20 +721,6 @@ class LedgerEngine(
         accountRepo.updateBalance(walletId, Math.subtractExact(currentWallet, fromWallet))
         journalRepo.insertEntry(txnId, walletId, -fromWallet)
         return totalRecognized
-    }
-
-    private fun recordDebitArrears(
-        cmd: DebitCommand,
-        txnId: UUID,
-        accounts: LockedCustomerAccounts,
-        toArrears: Long,
-    ): Long {
-        val newArrears = Math.subtractExact(accounts.requireArrearsBalance(), toArrears)
-        val arrearsId = accounts.requireArrearsId()
-        accountRepo.updateBalance(arrearsId, newArrears)
-        journalRepo.insertEntry(txnId, arrearsId, -toArrears)
-        lotRepo.insertArrearsItem(txnId, cmd.tenantId, cmd.customerId, cmd.feature, toArrears, cmd.occurredAt)
-        return newArrears
     }
 
     private fun applyRefundFromAvailable(
@@ -705,16 +788,18 @@ class LedgerEngine(
         accountRepo.updateBalance(accounts.walletId, walletAfterAdd)
 
         val settlement =
-            settleArrearsFromLot(
-                SettlementContext(
-                    tenantId = cmd.tenantId,
-                    customerId = cmd.customerId,
-                    accounts = accounts,
-                    walletBalance = walletAfterAdd,
-                    lotId = lotId,
-                    lotGrantedMicros = amt,
-                    lotPaidMinor = cmd.paidMinor,
-                ),
+            settleArrearsIfEligible(
+                settleArrearsFirst = cmd.settleArrearsFirst,
+                ctx =
+                    SettlementContext(
+                        tenantId = cmd.tenantId,
+                        customerId = cmd.customerId,
+                        accounts = accounts,
+                        walletBalance = walletAfterAdd,
+                        lotId = lotId,
+                        lotGrantedMicros = amt,
+                        lotPaidMinor = cmd.paidMinor,
+                    ),
             )
 
         return AdjustResult(
@@ -763,6 +848,20 @@ class LedgerEngine(
         )
     }
 
+    /**
+     * Next-grant offset (ADR-0008): only a paid lot settles Arrears, and only when the customer's
+     * settlement method is next-grant offset. Free lots such as promotions never erase Arrears.
+     */
+    private fun settleArrearsIfEligible(
+        settleArrearsFirst: Boolean,
+        ctx: SettlementContext,
+    ): ArrearsSettlement =
+        if (settleArrearsFirst && ctx.lotPaidMinor > 0L) {
+            settleArrearsFromLot(ctx)
+        } else {
+            ArrearsSettlement(0L, ctx.walletBalance, ctx.accounts.requireArrearsBalance())
+        }
+
     private fun settleArrearsFromLot(ctx: SettlementContext): ArrearsSettlement {
         var currentWallet = ctx.walletBalance
         var arrearsBalance = ctx.accounts.requireArrearsBalance()
@@ -779,7 +878,7 @@ class LedgerEngine(
         for (item in lotRepo.lockUnsettledArrears(ctx.tenantId, ctx.customerId)) {
             if (lotAvailable <= 0L) break
             val pay = minOf(lotAvailable, item.amount - item.settled)
-            lotRepo.incrementArrearsSettled(item.txnId, pay)
+            lotRepo.incrementArrearsSettled(item.id, pay)
 
             lotAvailable -= pay
             lotConsumed = Math.addExact(lotConsumed, pay)
@@ -834,6 +933,39 @@ class LedgerEngine(
         journalRepo.insertEntry(txnId, expiredAccountId, totalExpired)
         return totalExpired
     }
+
+    private data class ShortfallCoverage(
+        val shortfallLimit: Long,
+        val overrunPolicy: OverrunPolicy,
+        val offline: Boolean,
+    )
+
+    private data class ChargeSplit(
+        val fromWallet: Long,
+        val arrears: List<Pair<ArrearsReason, Long>>,
+        val uncollected: Long,
+    ) {
+        val toArrears: Long = arrears.sumOf { it.second }
+        val collected: Long = Math.addExact(fromWallet, toArrears)
+
+        companion object {
+            val NONE = ChargeSplit(0L, emptyList(), 0L)
+        }
+    }
+
+    private data class ChargeTarget(
+        val tenantId: UUID,
+        val customerId: String,
+        val feature: String,
+        val occurredAt: Instant?,
+        val txnId: UUID?,
+        val reservationId: UUID?,
+    )
+
+    private data class AppliedCharge(
+        val recognizedMinor: Long,
+        val arrearsBalance: Long,
+    )
 
     private data class HoldReleaseOutcome(
         val releasedByLot: Map<UUID, Long>,

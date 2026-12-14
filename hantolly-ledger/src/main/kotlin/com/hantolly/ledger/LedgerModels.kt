@@ -40,6 +40,26 @@ enum class ReservationStatus {
     EXPIRED,
 }
 
+/** What happens to an Overrun: usage from started work beyond the Wallet and allowed Arrears (ADR-0008). */
+enum class OverrunPolicy {
+    /** Record it as uncollected usage outside the journal; the tenant absorbs it. */
+    WRITE_OFF,
+
+    /** Keep it as Arrears so the work can finish and the customer pays later. */
+    KEEP_AS_ARREARS,
+}
+
+enum class ArrearsReason {
+    /** Usage let through while Hantolly was unreachable. Not counted against the shortfall limit. */
+    OUTAGE,
+
+    /** Usage the shortfall policy allowed, up to its limit. */
+    SHORTFALL,
+
+    /** Overrun kept by [OverrunPolicy.KEEP_AS_ARREARS]. Counts toward the limit and may exceed it. */
+    OVERRUN,
+}
+
 enum class RefundSource {
     AVAILABLE,
     EXPIRED,

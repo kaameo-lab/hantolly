@@ -25,11 +25,6 @@ class ReservationAlreadyFinalizedException(
     val status: ReservationStatus,
 ) : LedgerException("Reservation $reservationId already finalized with status $status")
 
-class ExceedsReservedQuantityException(
-    val reservedQuantity: Long,
-    val actualQuantity: Long,
-) : LedgerException("Actual quantity $actualQuantity exceeds reserved quantity $reservedQuantity")
-
 class LotNotFoundException(
     val lotId: UUID,
 ) : LedgerException("Lot not found: $lotId")
