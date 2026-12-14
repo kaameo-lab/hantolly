@@ -14,5 +14,6 @@ Hantolly does not wrap LLM calls, so it cannot stop work midway; it can only gat
 ## Consequences
 
 - An Overrun kept as Arrears counts toward the Shortfall Policy limit and may exceed it; exceeding the limit only blocks new work.
-- Commit may exceed the reserved quantity; the current `ExceedsReservedQuantityException` and unconditional Grant settlement are Phase 2 changes.
+- Commit may exceed the reserved quantity; the overflow goes to the Wallet, then Arrears, then the Overrun Policy. A request-end Debit no longer fails on a short Wallet, because the work has already run.
+- Arrears items carry a reason (outage, shortfall, overrun), and written-off overruns are kept outside the journal as uncollected usage. The ledger receives the shortfall limit, Overrun Policy, and whether to offset on Grant from its caller; it stores no Plan settings itself.
 - Where work stops (per request, per Feature run, per workflow) stays the Tenant's choice, expressed through Reservation scope and balance signals.
