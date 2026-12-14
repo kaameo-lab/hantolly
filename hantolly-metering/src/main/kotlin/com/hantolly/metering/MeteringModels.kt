@@ -325,13 +325,16 @@ data class MarginRow(
     val estRevenueMinor: Long?,
     val costUsd: UsdMicros,
     val unpricedCalls: Long,
-    /** LLM cost in tenant-currency minor units at each request's Display Exchange Rate; null if any priced call lacks a rate. */
-    val costMinor: Long? = null,
+    /**
+     * LLM cost in tenant-currency minor units (fractions allowed) at each request's Display Exchange Rate,
+     * summed exactly and rounded once to 6 decimals; null if any priced call lacks a rate.
+     */
+    val costMinor: BigDecimal? = null,
     /** Priced LLM calls with no Display Exchange Rate in effect when they occurred. */
     val unconvertedCalls: Long = 0L,
 ) {
-    val marginMinor: Long?
-        get() = if (estRevenueMinor != null && costMinor != null) Math.subtractExact(estRevenueMinor, costMinor) else null
+    val marginMinor: BigDecimal?
+        get() = if (estRevenueMinor != null && costMinor != null) BigDecimal.valueOf(estRevenueMinor) - costMinor else null
 }
 
 data class MarginReport(
