@@ -51,7 +51,7 @@ val generateJooq =
         doLast {
             val outputDir = jooqOutputDir.get().asFile
             outputDir.deleteRecursively()
-            PostgreSQLContainer("postgres:16-alpine").use { postgres ->
+            PostgreSQLContainer("postgres:18-alpine").use { postgres ->
                 postgres.start()
                 Flyway
                     .configure()
@@ -80,7 +80,9 @@ val generateJooq =
                                         .withRecords(true)
                                         .withPojos(false)
                                         .withDaos(false)
-                                        .withRoutines(false),
+                                        .withRoutines(false)
+                                        // NOT NULL columns without a default become non-null record properties
+                                        .withKotlinNotNullRecordAttributes(true),
                                 ).withTarget(
                                     Target()
                                         .withPackageName("com.hantolly.schema.jooq")
