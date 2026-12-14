@@ -1,8 +1,8 @@
 package com.hantolly.api.controller
 
-import com.hantolly.model.ErrorResponse
 import com.hantolly.model.LlmUsageBatchRequest
 import com.hantolly.model.LlmUsageBatchResponse
+import com.hantolly.model.ProblemDetailResponse
 import com.hantolly.model.RateRequest
 import com.hantolly.model.RateResponse
 import com.hantolly.model.RevenueEventBatchRequest
@@ -39,7 +39,7 @@ interface ApiV1MeteringApi {
         ApiResponse(
             responseCode = "404",
             description = "Feature pricing rule or model token rate not found",
-            content = [Content(schema = Schema(implementation = ErrorResponse::class))],
+            content = [Content(mediaType = "application/problem+json", schema = Schema(implementation = ProblemDetailResponse::class))],
         ),
     )
     @PostMapping("/rate")
@@ -67,7 +67,7 @@ interface ApiV1MeteringApi {
         ApiResponse(
             responseCode = "409",
             description = "Idempotency key reused with a different payload",
-            content = [Content(schema = Schema(implementation = ErrorResponse::class))],
+            content = [Content(mediaType = "application/problem+json", schema = Schema(implementation = ProblemDetailResponse::class))],
         ),
     )
     @PostMapping("/usage")

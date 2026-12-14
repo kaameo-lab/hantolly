@@ -1,6 +1,9 @@
 spring:
   application:
     name: hantolly-api
+  mvc:
+    problemdetails:
+      enabled: true
   threads:
     virtual:
       enabled: true

@@ -1,12 +1,12 @@
 package com.hantolly.api.controller
 
-import com.hantolly.model.ErrorResponse
 import com.hantolly.model.ModelPriceResponse
 import com.hantolly.model.ModelPriceUpsertRequest
 import com.hantolly.model.PlanResponse
 import com.hantolly.model.PlanUpsertRequest
 import com.hantolly.model.PricingRuleResponse
 import com.hantolly.model.PricingRuleUpsertRequest
+import com.hantolly.model.ProblemDetailResponse
 import io.swagger.v3.oas.annotations.Operation
 import io.swagger.v3.oas.annotations.Parameter
 import io.swagger.v3.oas.annotations.media.Content
@@ -32,7 +32,7 @@ interface ApiV1AdminCatalogApi {
         ApiResponse(
             responseCode = "403",
             description = "Forbidden scope",
-            content = [Content(schema = Schema(implementation = ErrorResponse::class))],
+            content = [Content(mediaType = "application/problem+json", schema = Schema(implementation = ProblemDetailResponse::class))],
         ),
     )
     @PutMapping("/plans/{code}")
@@ -53,7 +53,7 @@ interface ApiV1AdminCatalogApi {
         ApiResponse(
             responseCode = "400",
             description = "Invalid pricing rule or amount",
-            content = [Content(schema = Schema(implementation = ErrorResponse::class))],
+            content = [Content(mediaType = "application/problem+json", schema = Schema(implementation = ProblemDetailResponse::class))],
         ),
     )
     @PutMapping("/price-books/{feature}")
@@ -72,7 +72,7 @@ interface ApiV1AdminCatalogApi {
         ApiResponse(
             responseCode = "400",
             description = "Invalid USD amount",
-            content = [Content(schema = Schema(implementation = ErrorResponse::class))],
+            content = [Content(mediaType = "application/problem+json", schema = Schema(implementation = ProblemDetailResponse::class))],
         ),
     )
     @PutMapping("/model-price-books/{model}")

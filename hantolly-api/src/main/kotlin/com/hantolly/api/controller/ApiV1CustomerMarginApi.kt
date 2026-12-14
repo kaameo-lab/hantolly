@@ -2,8 +2,8 @@ package com.hantolly.api.controller
 
 import com.hantolly.model.CustomerResponse
 import com.hantolly.model.CustomerUpsertRequest
-import com.hantolly.model.ErrorResponse
 import com.hantolly.model.MarginQueryResponse
+import com.hantolly.model.ProblemDetailResponse
 import io.swagger.v3.oas.annotations.Operation
 import io.swagger.v3.oas.annotations.Parameter
 import io.swagger.v3.oas.annotations.media.Content
@@ -45,7 +45,7 @@ interface ApiV1CustomerMarginApi {
         ApiResponse(
             responseCode = "400",
             description = "Invalid group or time range",
-            content = [Content(schema = Schema(implementation = ErrorResponse::class))],
+            content = [Content(mediaType = "application/problem+json", schema = Schema(implementation = ProblemDetailResponse::class))],
         ),
     )
     @GetMapping("/margin")

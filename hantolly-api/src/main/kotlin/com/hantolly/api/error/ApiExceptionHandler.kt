@@ -10,65 +10,100 @@ import com.hantolly.metering.InvalidMarginQueryException
 import com.hantolly.metering.InvalidPricingRuleException
 import com.hantolly.metering.ModelRateNotFoundException
 import com.hantolly.model.ErrorCode
-import com.hantolly.model.ErrorResponse
+import jakarta.servlet.http.HttpServletRequest
+import org.springframework.http.HttpHeaders
 import org.springframework.http.HttpStatus
+import org.springframework.http.HttpStatusCode
+import org.springframework.http.ProblemDetail
 import org.springframework.http.ResponseEntity
-import org.springframework.http.converter.HttpMessageNotReadableException
-import org.springframework.web.bind.MissingServletRequestParameterException
 import org.springframework.web.bind.annotation.ExceptionHandler
 import org.springframework.web.bind.annotation.RestControllerAdvice
+import org.springframework.web.context.request.ServletWebRequest
+import org.springframework.web.context.request.WebRequest
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException
+import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExceptionHandler
+import java.net.URI
 
 @RestControllerAdvice
-class ApiExceptionHandler {
+class ApiExceptionHandler : ResponseEntityExceptionHandler() {
     @ExceptionHandler(UnauthorizedException::class)
-    fun handleUnauthorized(ex: UnauthorizedException): ResponseEntity<ErrorResponse> =
-        respond(HttpStatus.UNAUTHORIZED, ErrorCode.UNAUTHORIZED, ex.message ?: "Unauthorized")
+    fun handleUnauthorized(
+        ex: UnauthorizedException,
+        request: HttpServletRequest,
+    ): ProblemDetail = ProblemDetails.of(HttpStatus.UNAUTHORIZED, ErrorCode.UNAUTHORIZED, ex.message ?: "Unauthorized", request)
 
     @ExceptionHandler(ForbiddenScopeException::class)
-    fun handleForbiddenScope(ex: ForbiddenScopeException): ResponseEntity<ErrorResponse> =
-        respond(
+    fun handleForbiddenScope(
+        ex: ForbiddenScopeException,
+        request: HttpServletRequest,
+    ): ProblemDetail =
+        ProblemDetails.of(
             HttpStatus.FORBIDDEN,
             ErrorCode.FORBIDDEN_SCOPE,
             ex.message ?: "Forbidden scope",
+            request,
             mapOf("required_scope" to ex.requiredScope.name, "actual_scope" to ex.actualScope.name),
         )
 
     @ExceptionHandler(MissingIdempotencyKeyException::class)
-    fun handleMissingIdempotencyKey(ex: MissingIdempotencyKeyException): ResponseEntity<ErrorResponse> =
-        respond(HttpStatus.BAD_REQUEST, ErrorCode.MISSING_IDEMPOTENCY_KEY, ex.message ?: "Missing Idempotency-Key")
+    fun handleMissingIdempotencyKey(
+        ex: MissingIdempotencyKeyException,
+        request: HttpServletRequest,
+    ): ProblemDetail =
+        ProblemDetails.of(HttpStatus.BAD_REQUEST, ErrorCode.MISSING_IDEMPOTENCY_KEY, ex.message ?: "Missing Idempotency-Key", request)
 
     @ExceptionHandler(PriceNotFoundException::class)
-    fun handlePriceNotFound(ex: PriceNotFoundException): ResponseEntity<ErrorResponse> =
-        respond(HttpStatus.NOT_FOUND, ErrorCode.FEATURE_PRICE_NOT_FOUND, ex.message ?: "Feature price not found")
+    fun handlePriceNotFound(
+        ex: PriceNotFoundException,
+        request: HttpServletRequest,
+    ): ProblemDetail =
+        ProblemDetails.of(HttpStatus.NOT_FOUND, ErrorCode.FEATURE_PRICE_NOT_FOUND, ex.message ?: "Feature price not found", request)
 
     @ExceptionHandler(ModelRateNotFoundException::class)
-    fun handleModelRateNotFound(ex: ModelRateNotFoundException): ResponseEntity<ErrorResponse> =
-        respond(
+    fun handleModelRateNotFound(
+        ex: ModelRateNotFoundException,
+        request: HttpServletRequest,
+    ): ProblemDetail =
+        ProblemDetails.of(
             HttpStatus.NOT_FOUND,
             ErrorCode.MODEL_RATE_NOT_FOUND,
             ex.message ?: "Model token rate not found",
+            request,
             mapOf("feature" to ex.feature, "model" to ex.model),
         )
 
     @ExceptionHandler(InvalidPricingRuleException::class)
-    fun handleInvalidPricingRule(ex: InvalidPricingRuleException): ResponseEntity<ErrorResponse> =
-        respond(HttpStatus.BAD_REQUEST, ErrorCode.INVALID_PRICING_RULE, ex.message ?: "Invalid pricing rule")
+    fun handleInvalidPricingRule(
+        ex: InvalidPricingRuleException,
+        request: HttpServletRequest,
+    ): ProblemDetail =
+        ProblemDetails.of(HttpStatus.BAD_REQUEST, ErrorCode.INVALID_PRICING_RULE, ex.message ?: "Invalid pricing rule", request)
 
     @ExceptionHandler(InvalidMarginQueryException::class)
-    fun handleInvalidMarginQuery(ex: InvalidMarginQueryException): ResponseEntity<ErrorResponse> =
-        respond(HttpStatus.BAD_REQUEST, ErrorCode.INVALID_MARGIN_QUERY, ex.message ?: "Invalid margin query")
+    fun handleInvalidMarginQuery(
+        ex: InvalidMarginQueryException,
+        request: HttpServletRequest,
+    ): ProblemDetail =
+        ProblemDetails.of(HttpStatus.BAD_REQUEST, ErrorCode.INVALID_MARGIN_QUERY, ex.message ?: "Invalid margin query", request)
 
     @ExceptionHandler(IdempotencyConflictException::class)
-    fun handleIdempotencyConflict(ex: IdempotencyConflictException): ResponseEntity<ErrorResponse> =
-        respond(HttpStatus.CONFLICT, ErrorCode.IDEMPOTENCY_CONFLICT, ex.message ?: "Idempotency conflict")
+    fun handleIdempotencyConflict(
+        ex: IdempotencyConflictException,
+        request: HttpServletRequest,
+    ): ProblemDetail = ProblemDetails.of(HttpStatus.CONFLICT, ErrorCode.IDEMPOTENCY_CONFLICT, ex.message ?: "Idempotency conflict", request)
 
     @ExceptionHandler(InsufficientBalanceException::class)
-    fun handleInsufficientBalance(ex: InsufficientBalanceException): ResponseEntity<ErrorResponse> =
-        respond(HttpStatus.PAYMENT_REQUIRED, ErrorCode.INSUFFICIENT_BALANCE, ex.message ?: "Insufficient balance")
+    fun handleInsufficientBalance(
+        ex: InsufficientBalanceException,
+        request: HttpServletRequest,
+    ): ProblemDetail =
+        ProblemDetails.of(HttpStatus.PAYMENT_REQUIRED, ErrorCode.INSUFFICIENT_BALANCE, ex.message ?: "Insufficient balance", request)
 
     @ExceptionHandler(IllegalArgumentException::class)
-    fun handleIllegalArgument(ex: IllegalArgumentException): ResponseEntity<ErrorResponse> {
+    fun handleIllegalArgument(
+        ex: IllegalArgumentException,
+        request: HttpServletRequest,
+    ): ProblemDetail {
         val msg = ex.message ?: "Validation failed"
         val code =
             if (msg.startsWith("Invalid credit") || msg.startsWith("Invalid USD") || msg.startsWith("Invalid per-token")) {
@@ -76,24 +111,31 @@ class ApiExceptionHandler {
             } else {
                 ErrorCode.VALIDATION_ERROR
             }
-        return respond(HttpStatus.BAD_REQUEST, code, msg)
+        return ProblemDetails.of(HttpStatus.BAD_REQUEST, code, msg, request)
     }
 
-    @ExceptionHandler(
-        HttpMessageNotReadableException::class,
-        MissingServletRequestParameterException::class,
-        MethodArgumentTypeMismatchException::class,
-    )
-    fun handleBadRequest(ex: Exception): ResponseEntity<ErrorResponse> =
-        respond(HttpStatus.BAD_REQUEST, ErrorCode.VALIDATION_ERROR, ex.message ?: "Malformed request")
+    @ExceptionHandler(MethodArgumentTypeMismatchException::class)
+    fun handleTypeMismatch(
+        ex: MethodArgumentTypeMismatchException,
+        request: HttpServletRequest,
+    ): ProblemDetail = ProblemDetails.of(HttpStatus.BAD_REQUEST, ErrorCode.VALIDATION_ERROR, ex.message ?: "Invalid parameter", request)
 
-    private fun respond(
-        status: HttpStatus,
-        code: ErrorCode,
-        message: String,
-        details: Map<String, Any?> = emptyMap(),
-    ): ResponseEntity<ErrorResponse> =
-        ResponseEntity
-            .status(status)
-            .body(ErrorResponse(code = code, message = message, details = details))
+    override fun createResponseEntity(
+        body: Any?,
+        headers: HttpHeaders,
+        statusCode: HttpStatusCode,
+        request: WebRequest,
+    ): ResponseEntity<Any> {
+        if (body is ProblemDetail && body.properties?.containsKey("code") != true) {
+            val code = ErrorCode.VALIDATION_ERROR
+            body.type = URI.create(code.problemTypeUri())
+            body.setProperty("code", code.name)
+            body.setProperty("details", emptyMap<String, Any?>())
+            val servletReq = (request as? ServletWebRequest)?.request
+            servletReq?.getHeader("X-Request-Id")?.takeIf { it.isNotBlank() }?.let {
+                body.setProperty("requestId", it)
+            }
+        }
+        return super.createResponseEntity(body, headers, statusCode, request)
+    }
 }

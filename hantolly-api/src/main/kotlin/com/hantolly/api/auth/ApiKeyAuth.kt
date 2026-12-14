@@ -1,12 +1,13 @@
 package com.hantolly.api.auth
 
+import com.hantolly.api.error.ProblemDetails
 import com.hantolly.ledger.UuidV7
 import com.hantolly.metering.IdempotencyHasher
 import com.hantolly.model.ErrorCode
-import com.hantolly.model.ErrorResponse
 import jakarta.servlet.FilterChain
 import jakarta.servlet.http.HttpServletRequest
 import jakarta.servlet.http.HttpServletResponse
+import org.springframework.http.HttpStatus
 import org.springframework.http.MediaType
 import org.springframework.jdbc.core.simple.JdbcClient
 import org.springframework.stereotype.Component
@@ -48,10 +49,10 @@ class TenantApiKeyRepository(
         return jdbc
             .sql(
                 """
-                SELECT tenant_id, scope, key_prefix
-                  FROM tenant_api_key
-                 WHERE key_hash = :hash
-                   AND revoked_at IS NULL
+                select tenant_id, scope, key_prefix
+                  from tenant_api_key
+                 where key_hash = :hash
+                   and revoked_at is null
                 """.trimIndent(),
             ).param("hash", hash)
             .query { rs, _ ->
@@ -79,8 +80,8 @@ class TenantApiKeyRepository(
         jdbc
             .sql(
                 """
-                INSERT INTO tenant_api_key (id, tenant_id, key_prefix, key_hash, scope)
-                VALUES (:id, :tenantId, :keyPrefix, :keyHash, :scope)
+                insert into tenant_api_key (id, tenant_id, key_prefix, key_hash, scope)
+                values (:id, :tenantId, :keyPrefix, :keyHash, :scope)
                 """.trimIndent(),
             ).param("id", UuidV7.generate())
             .param("tenantId", tenantId)
@@ -107,14 +108,14 @@ class ApiKeyAuthFilter(
     ) {
         val authHeader = request.getHeader("Authorization")
         if (authHeader.isNullOrBlank() || !authHeader.startsWith(BEARER_PREFIX)) {
-            writeUnauthorized(response, "Missing or malformed Authorization Bearer token")
+            writeUnauthorized(request, response, "Missing or malformed Authorization Bearer token")
             return
         }
 
         val rawKey = authHeader.removePrefix(BEARER_PREFIX).trim()
         val principal = apiKeyRepo.findActiveByRawKey(rawKey)
         if (principal == null) {
-            writeUnauthorized(response, "Invalid or revoked API key")
+            writeUnauthorized(request, response, "Invalid or revoked API key")
             return
         }
 
@@ -123,17 +124,15 @@ class ApiKeyAuthFilter(
     }
 
     private fun writeUnauthorized(
+        request: HttpServletRequest,
         response: HttpServletResponse,
         message: String,
     ) {
         response.status = HttpServletResponse.SC_UNAUTHORIZED
-        response.contentType = MediaType.APPLICATION_JSON_VALUE
+        response.contentType = MediaType.APPLICATION_PROBLEM_JSON_VALUE
         response.writer.write(
             objectMapper.writeValueAsString(
-                ErrorResponse(
-                    code = ErrorCode.UNAUTHORIZED,
-                    message = message,
-                ),
+                ProblemDetails.of(HttpStatus.UNAUTHORIZED, ErrorCode.UNAUTHORIZED, message, request),
             ),
         )
     }

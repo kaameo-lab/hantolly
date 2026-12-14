@@ -66,17 +66,22 @@ class Phase1MeteringApiIntegrationTest {
 
     @Test
     fun `enforces auth scopes, idempotency, 3 pricing rules, 3-tier cost, and margin grouping`() {
-        // 1. Missing Authorization -> 401
+        // 1. Missing Authorization -> 401 RFC 9457 ProblemDetail
         mockMvc
             .post("/api/v1/rate") {
                 contentType = MediaType.APPLICATION_JSON
                 content = """{"feature":"doc.summary"}"""
             }.andExpect {
                 status { isUnauthorized() }
+                content { contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON) }
+                jsonPath("$.type") { value("https://hantolly.com/errors/unauthorized") }
+                jsonPath("$.title") { value("Unauthorized") }
+                jsonPath("$.status") { value(401) }
+                jsonPath("$.instance") { value("/api/v1/rate") }
                 jsonPath("$.code") { value("UNAUTHORIZED") }
             }
 
-        // 2. SERVER key cannot write ADMIN catalog -> 403
+        // 2. SERVER key cannot write ADMIN catalog -> 403 RFC 9457 ProblemDetail
         mockMvc
             .put("/api/v1/price-books/doc.summary") {
                 header("Authorization", "Bearer $serverKey")
@@ -84,7 +89,11 @@ class Phase1MeteringApiIntegrationTest {
                 content = """{"rule":"FIXED_PER_REQUEST","credits":"10","effectiveFrom":"2027-01-01T00:00:00Z"}"""
             }.andExpect {
                 status { isForbidden() }
+                content { contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON) }
+                jsonPath("$.type") { value("https://hantolly.com/errors/forbidden-scope") }
+                jsonPath("$.status") { value(403) }
                 jsonPath("$.code") { value("FORBIDDEN_SCOPE") }
+                jsonPath("$.details.required_scope") { value("ADMIN") }
             }
 
         // 3. ADMIN sets up plan, 3 pricing rules, and model cost catalog
@@ -223,7 +232,7 @@ class Phase1MeteringApiIntegrationTest {
         val replayRes = objectMapper.readValue(replayJson, UsageReportResponse::class.java)
         assertEquals(firstRes.usageEventId, replayRes.usageEventId)
 
-        // Same Idempotency-Key with different payload -> 409
+        // Same Idempotency-Key with different payload -> 409 RFC 9457 ProblemDetail
         mockMvc
             .post("/api/v1/usage") {
                 header("Authorization", "Bearer $serverKey")
@@ -232,6 +241,10 @@ class Phase1MeteringApiIntegrationTest {
                 content = """{"customerId":"user_kim","feature":"doc.summary","occurredAt":"2027-01-02T09:00:00Z"}"""
             }.andExpect {
                 status { isConflict() }
+                content { contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON) }
+                jsonPath("$.type") { value("https://hantolly.com/errors/idempotency-conflict") }
+                jsonPath("$.status") { value(409) }
+                jsonPath("$.instance") { value("/api/v1/usage") }
                 jsonPath("$.code") { value("IDEMPOTENCY_CONFLICT") }
             }
 
