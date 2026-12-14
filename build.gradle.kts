@@ -12,7 +12,7 @@ plugins {
 
 val apacheModules = setOf("hantolly-api-model", "hantolly-sdk")
 val apacheExtraPaths = setOf("sdk-typescript", "examples")
-val agplModules = setOf("hantolly-core", "hantolly-ledger", "hantolly-metering", "hantolly-api", "hantolly-proof")
+val agplModules = setOf("hantolly-core", "hantolly-schema", "hantolly-ledger", "hantolly-metering", "hantolly-api", "hantolly-proof")
 
 val serverJavaVersion =
     libs.versions.java.server

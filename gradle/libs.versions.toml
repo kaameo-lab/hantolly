@@ -7,6 +7,11 @@ spring-dependency-management = "1.1.7"
 spotless = "8.12.0"
 ktlint = "1.8.0"
 springdoc = "3.2.1"
+# Build-time only (jOOQ codegen buildscript, which cannot use the Spring Boot BOM). Keep equal to the BOM in spring-boot-dependencies.
+jooq = "3.21.9"
+testcontainers = "2.0.5"
+flyway = "12.4.0"
+postgresql = "42.7.14"
 
 [plugins]
 kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }
@@ -31,10 +36,18 @@ jackson-module-kotlin = { module = "tools.jackson.module:jackson-module-kotlin" 
 springdoc-openapi-starter-webmvc-ui = { module = "org.springdoc:springdoc-openapi-starter-webmvc-ui", version.ref = "springdoc" }
 
 # Database / Migrations / Pool
+jooq = { module = "org.jooq:jooq" }
 postgresql = { module = "org.postgresql:postgresql" }
 flyway-core = { module = "org.flywaydb:flyway-core" }
 flyway-database-postgresql = { module = "org.flywaydb:flyway-database-postgresql" }
 hikaricp = { module = "com.zaxxer:HikariCP" }
+
+# jOOQ code generation (buildscript classpath of hantolly-schema; versions pinned above)
+jooq-codegen = { module = "org.jooq:jooq-codegen", version.ref = "jooq" }
+codegen-flyway-core = { module = "org.flywaydb:flyway-core", version.ref = "flyway" }
+codegen-flyway-database-postgresql = { module = "org.flywaydb:flyway-database-postgresql", version.ref = "flyway" }
+codegen-postgresql = { module = "org.postgresql:postgresql", version.ref = "postgresql" }
+codegen-testcontainers-postgresql = { module = "org.testcontainers:testcontainers-postgresql", version.ref = "testcontainers" }
 
 # Testing & Proof Harness
 junit-platform-launcher = { module = "org.junit.platform:junit-platform-launcher" }

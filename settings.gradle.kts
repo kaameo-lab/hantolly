@@ -4,6 +4,7 @@ include(
     "hantolly-api-model",
     "hantolly-sdk",
     "hantolly-core",
+    "hantolly-schema",
     "hantolly-ledger",
     "hantolly-metering",
     "hantolly-api",
