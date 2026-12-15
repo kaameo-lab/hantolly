@@ -1,6 +1,7 @@
 package com.hantolly.ledger
 
-import org.springframework.jdbc.core.simple.JdbcClient
+import com.hantolly.schema.jooq.tables.references.ACCOUNT
+import org.jooq.DSLContext
 import java.util.UUID
 
 internal data class LockedCustomerAccounts(
@@ -19,7 +20,7 @@ internal data class LockedCustomerAccounts(
 }
 
 internal class LedgerAccountRepository(
-    private val jdbc: JdbcClient,
+    private val dsl: DSLContext,
 ) {
     fun ensureAndLockCustomerAccounts(
         tenantId: UUID,
@@ -28,17 +29,15 @@ internal class LedgerAccountRepository(
         lockArrears: Boolean,
     ): LockedCustomerAccounts {
         for (kind in CUSTOMER_ACCOUNT_KINDS) {
-            jdbc
-                .sql(
-                    """
-                    INSERT INTO account (tenant_id, kind, owner_ref, balance)
-                    VALUES (:tenantId, :kind, :ownerRef, 0)
-                    ON CONFLICT (tenant_id, kind, owner_ref) DO NOTHING
-                    """.trimIndent(),
-                ).param("tenantId", tenantId)
-                .param("kind", kind.name)
-                .param("ownerRef", customerId)
-                .update()
+            dsl
+                .insertInto(ACCOUNT)
+                .set(ACCOUNT.TENANT_ID, tenantId)
+                .set(ACCOUNT.KIND, kind.name)
+                .set(ACCOUNT.OWNER_REF, customerId)
+                .set(ACCOUNT.BALANCE, 0L)
+                .onConflict(ACCOUNT.TENANT_ID, ACCOUNT.KIND, ACCOUNT.OWNER_REF)
+                .doNothing()
+                .execute()
         }
 
         val (walletId, walletBal) = lockCustomerAccount(tenantId, AccountKind.WALLET, customerId)
@@ -59,103 +58,85 @@ internal class LedgerAccountRepository(
         tenantId: UUID,
         customerId: String,
     ): Long? =
-        jdbc
-            .sql(
-                """
-                SELECT id
-                  FROM account
-                 WHERE tenant_id = :tenantId AND kind = 'WALLET' AND owner_ref = :customerId
-                 FOR UPDATE
-                """.trimIndent(),
-            ).param("tenantId", tenantId)
-            .param("customerId", customerId)
-            .query(Long::class.java)
-            .optional()
-            .orElse(null)
+        dsl
+            .select(ACCOUNT.ID)
+            .from(ACCOUNT)
+            .where(
+                ACCOUNT.TENANT_ID.eq(tenantId),
+                ACCOUNT.KIND.eq(AccountKind.WALLET.name),
+                ACCOUNT.OWNER_REF.eq(customerId),
+            ).forUpdate()
+            .fetchOne(ACCOUNT.ID)
 
     fun ensureSystemAccount(
         tenantId: UUID,
         kind: AccountKind,
         ownerRef: String? = null,
     ): Long {
-        jdbc
-            .sql(
-                """
-                INSERT INTO account (tenant_id, kind, owner_ref, balance)
-                VALUES (:tenantId, :kind, :ownerRef, NULL)
-                ON CONFLICT (tenant_id, kind, owner_ref) DO NOTHING
-                """.trimIndent(),
-            ).param("tenantId", tenantId)
-            .param("kind", kind.name)
-            .param("ownerRef", ownerRef)
-            .update()
+        dsl
+            .insertInto(ACCOUNT)
+            .set(ACCOUNT.TENANT_ID, tenantId)
+            .set(ACCOUNT.KIND, kind.name)
+            .set(ACCOUNT.OWNER_REF, ownerRef)
+            .set(ACCOUNT.BALANCE, null as Long?)
+            .onConflict(ACCOUNT.TENANT_ID, ACCOUNT.KIND, ACCOUNT.OWNER_REF)
+            .doNothing()
+            .execute()
 
-        return if (ownerRef == null) {
-            jdbc
-                .sql("SELECT id FROM account WHERE tenant_id = :tenantId AND kind = :kind AND owner_ref IS NULL")
-                .param("tenantId", tenantId)
-                .param("kind", kind.name)
-                .query(Long::class.java)
-                .single()
-        } else {
-            jdbc
-                .sql("SELECT id FROM account WHERE tenant_id = :tenantId AND kind = :kind AND owner_ref = :ownerRef")
-                .param("tenantId", tenantId)
-                .param("kind", kind.name)
-                .param("ownerRef", ownerRef)
-                .query(Long::class.java)
-                .single()
-        }
+        val ownerMatches = if (ownerRef == null) ACCOUNT.OWNER_REF.isNull else ACCOUNT.OWNER_REF.eq(ownerRef)
+        return dsl
+            .select(ACCOUNT.ID)
+            .from(ACCOUNT)
+            .where(ACCOUNT.TENANT_ID.eq(tenantId), ACCOUNT.KIND.eq(kind.name), ownerMatches)
+            .fetchSingle()
+            .req(ACCOUNT.ID)
     }
 
     fun updateBalance(
         accountId: Long,
         newBalance: Long,
     ) {
-        jdbc
-            .sql("UPDATE account SET balance = :balance WHERE id = :id")
-            .param("balance", newBalance)
-            .param("id", accountId)
-            .update()
+        dsl
+            .update(ACCOUNT)
+            .set(ACCOUNT.BALANCE, newBalance)
+            .where(ACCOUNT.ID.eq(accountId))
+            .execute()
     }
 
     fun addBalance(
         accountId: Long,
         delta: Long,
     ) {
-        jdbc
-            .sql("UPDATE account SET balance = balance + :delta WHERE id = :id")
-            .param("delta", delta)
-            .param("id", accountId)
-            .update()
+        dsl
+            .update(ACCOUNT)
+            .set(ACCOUNT.BALANCE, ACCOUNT.BALANCE.plus(delta))
+            .where(ACCOUNT.ID.eq(accountId))
+            .execute()
     }
 
+    /** Deducts only when the balance covers [amount]; the row count tells whether it did (no read-then-write race). */
     fun tryDeductBalance(
         accountId: Long,
         amount: Long,
     ): Boolean =
-        jdbc
-            .sql("UPDATE account SET balance = balance - :amount WHERE id = :id AND balance >= :amount")
-            .param("amount", amount)
-            .param("id", accountId)
-            .update() > 0
+        dsl
+            .update(ACCOUNT)
+            .set(ACCOUNT.BALANCE, ACCOUNT.BALANCE.minus(amount))
+            .where(ACCOUNT.ID.eq(accountId), ACCOUNT.BALANCE.ge(amount))
+            .execute() > 0
 
     fun getCustomerBalances(
         tenantId: UUID,
         customerId: String,
     ): Map<AccountKind, Long> =
-        jdbc
-            .sql(
-                """
-                SELECT kind, balance
-                  FROM account
-                 WHERE tenant_id = :tenantId AND owner_ref = :customerId
-                   AND kind IN ('WALLET', 'HOLD', 'ARREARS')
-                """.trimIndent(),
-            ).param("tenantId", tenantId)
-            .param("customerId", customerId)
-            .query { rs, _ -> AccountKind.valueOf(rs.getString("kind")) to rs.getLong("balance") }
-            .list()
+        dsl
+            .select(ACCOUNT.KIND, ACCOUNT.BALANCE)
+            .from(ACCOUNT)
+            .where(
+                ACCOUNT.TENANT_ID.eq(tenantId),
+                ACCOUNT.OWNER_REF.eq(customerId),
+                ACCOUNT.KIND.`in`(CUSTOMER_ACCOUNT_KINDS.map { it.name }),
+            ).fetch { AccountKind.valueOf(it.req(ACCOUNT.KIND)) to it.req(ACCOUNT.BALANCE) }
             .toMap()
 
     private fun lockCustomerAccount(
@@ -163,19 +144,12 @@ internal class LedgerAccountRepository(
         kind: AccountKind,
         customerId: String,
     ): Pair<Long, Long> =
-        jdbc
-            .sql(
-                """
-                SELECT id, balance
-                  FROM account
-                 WHERE tenant_id = :tenantId AND kind = :kind AND owner_ref = :ownerRef
-                 FOR UPDATE
-                """.trimIndent(),
-            ).param("tenantId", tenantId)
-            .param("kind", kind.name)
-            .param("ownerRef", customerId)
-            .query { rs, _ -> rs.getLong("id") to rs.getLong("balance") }
-            .single()
+        dsl
+            .select(ACCOUNT.ID, ACCOUNT.BALANCE)
+            .from(ACCOUNT)
+            .where(ACCOUNT.TENANT_ID.eq(tenantId), ACCOUNT.KIND.eq(kind.name), ACCOUNT.OWNER_REF.eq(customerId))
+            .forUpdate()
+            .fetchSingle { it.req(ACCOUNT.ID) to it.req(ACCOUNT.BALANCE) }
 
     companion object {
         private val CUSTOMER_ACCOUNT_KINDS = listOf(AccountKind.WALLET, AccountKind.HOLD, AccountKind.ARREARS)

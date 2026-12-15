@@ -1,12 +1,17 @@
 package com.hantolly.ledger
 
 import com.hantolly.core.UuidV7
-import org.springframework.jdbc.core.simple.JdbcClient
+import com.hantolly.schema.jooq.tables.references.JOURNAL_ENTRY
+import com.hantolly.schema.jooq.tables.references.JOURNAL_TXN
+import com.hantolly.schema.jooq.tables.references.OUTBOX
+import org.jooq.DSLContext
+import org.jooq.JSONEntry
+import org.jooq.impl.DSL
 import java.time.Instant
 import java.util.UUID
 
 internal class JournalRepository(
-    private val jdbc: JdbcClient,
+    private val dsl: DSLContext,
 ) {
     fun insertTxn(
         tenantId: UUID,
@@ -16,19 +21,15 @@ internal class JournalRepository(
         reason: String? = null,
     ): UUID {
         val txnId = UuidV7.generate()
-        jdbc
-            .sql(
-                """
-                INSERT INTO journal_txn (id, tenant_id, type, ref_id, actor, reason)
-                VALUES (:id, :tenantId, :type, :refId, :actor, :reason)
-                """.trimIndent(),
-            ).param("id", txnId)
-            .param("tenantId", tenantId)
-            .param("type", type.name)
-            .param("refId", refId)
-            .param("actor", actor)
-            .param("reason", reason)
-            .update()
+        dsl
+            .insertInto(JOURNAL_TXN)
+            .set(JOURNAL_TXN.ID, txnId)
+            .set(JOURNAL_TXN.TENANT_ID, tenantId)
+            .set(JOURNAL_TXN.TYPE, type.name)
+            .set(JOURNAL_TXN.REF_ID, refId)
+            .set(JOURNAL_TXN.ACTOR, actor)
+            .set(JOURNAL_TXN.REASON, reason)
+            .execute()
         return txnId
     }
 
@@ -37,16 +38,12 @@ internal class JournalRepository(
         accountId: Long,
         amount: Long,
     ) {
-        jdbc
-            .sql(
-                """
-                INSERT INTO journal_entry (txn_id, account_id, amount)
-                VALUES (:txnId, :accountId, :amount)
-                """.trimIndent(),
-            ).param("txnId", txnId)
-            .param("accountId", accountId)
-            .param("amount", amount)
-            .update()
+        dsl
+            .insertInto(JOURNAL_ENTRY)
+            .set(JOURNAL_ENTRY.TXN_ID, txnId)
+            .set(JOURNAL_ENTRY.ACCOUNT_ID, accountId)
+            .set(JOURNAL_ENTRY.AMOUNT, amount)
+            .execute()
     }
 
     fun recordGrantedOutbox(
@@ -56,27 +53,14 @@ internal class JournalRepository(
         customerId: String,
         amountMicros: Long,
     ) {
-        jdbc
-            .sql(
-                """
-                INSERT INTO outbox (tenant_id, topic, payload)
-                VALUES (
-                  :tenantId,
-                  'ledger.granted',
-                  jsonb_build_object(
-                    'txn_id', CAST(:txnId AS text),
-                    'lot_id', CAST(:lotId AS text),
-                    'customer_id', CAST(:customerId AS text),
-                    'amount', :amount
-                  )
-                )
-                """.trimIndent(),
-            ).param("tenantId", tenantId)
-            .param("txnId", txnId.toString())
-            .param("lotId", lotId.toString())
-            .param("customerId", customerId)
-            .param("amount", amountMicros)
-            .update()
+        insertOutbox(
+            tenantId,
+            "ledger.granted",
+            DSL.key("txn_id").value(txnId.toString()),
+            DSL.key("lot_id").value(lotId.toString()),
+            DSL.key("customer_id").value(customerId),
+            DSL.key("amount").value(amountMicros),
+        )
     }
 
     fun recordExpiringOutbox(
@@ -87,28 +71,28 @@ internal class JournalRepository(
         availableMicros: Long,
         expiresAt: Instant,
     ) {
-        jdbc
-            .sql(
-                """
-                INSERT INTO outbox (tenant_id, topic, payload)
-                VALUES (
-                  :tenantId,
-                  'ledger.lot.expiring',
-                  jsonb_build_object(
-                    'lot_id', CAST(:lotId AS text),
-                    'customer_id', CAST(:customerId AS text),
-                    'stage', CAST(:stage AS text),
-                    'available', :available,
-                    'expires_at', CAST(:expiresAt AS text)
-                  )
-                )
-                """.trimIndent(),
-            ).param("tenantId", tenantId)
-            .param("lotId", lotId.toString())
-            .param("customerId", customerId)
-            .param("stage", stage)
-            .param("available", availableMicros)
-            .param("expiresAt", expiresAt.toString())
-            .update()
+        insertOutbox(
+            tenantId,
+            "ledger.lot.expiring",
+            DSL.key("lot_id").value(lotId.toString()),
+            DSL.key("customer_id").value(customerId),
+            DSL.key("stage").value(stage),
+            DSL.key("available").value(availableMicros),
+            DSL.key("expires_at").value(expiresAt.toString()),
+        )
+    }
+
+    /** Builds the payload with the database's jsonb_build_object, so any string is escaped into valid JSON. */
+    private fun insertOutbox(
+        tenantId: UUID,
+        topic: String,
+        vararg payload: JSONEntry<*>,
+    ) {
+        dsl
+            .insertInto(OUTBOX)
+            .set(OUTBOX.TENANT_ID, tenantId)
+            .set(OUTBOX.TOPIC, topic)
+            .set(OUTBOX.PAYLOAD, DSL.jsonbObject(*payload))
+            .execute()
     }
 }

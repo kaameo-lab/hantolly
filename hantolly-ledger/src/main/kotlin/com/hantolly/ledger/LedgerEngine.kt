@@ -2,7 +2,7 @@ package com.hantolly.ledger
 
 import com.hantolly.core.LedgerAmount
 import com.hantolly.core.UuidV7
-import org.springframework.jdbc.core.simple.JdbcClient
+import org.jooq.DSLContext
 import org.springframework.transaction.PlatformTransactionManager
 import org.springframework.transaction.TransactionDefinition
 import org.springframework.transaction.support.TransactionTemplate
@@ -10,7 +10,7 @@ import java.time.Instant
 import java.util.UUID
 
 /**
- * Unit-agnostic double-entry ledger engine backed by PostgreSQL and Spring JdbcClient.
+ * Unit-agnostic double-entry ledger engine backed by PostgreSQL through jOOQ.
  *
  * Deadlock-free lock order enforced on every mutating operation (ADR-0003):
  * 1. account(WALLET:{customer}) FOR UPDATE
@@ -20,13 +20,13 @@ import java.util.UUID
  * 5. ledger_lot / arrears_item FOR UPDATE (deterministic order)
  */
 class LedgerEngine(
-    jdbc: JdbcClient,
+    dsl: DSLContext,
     transactionManager: PlatformTransactionManager,
 ) {
-    private val accountRepo = LedgerAccountRepository(jdbc)
-    private val journalRepo = JournalRepository(jdbc)
-    private val lotRepo = LedgerLotRepository(jdbc)
-    private val reservationRepo = ReservationRepository(jdbc)
+    private val accountRepo = LedgerAccountRepository(dsl)
+    private val journalRepo = JournalRepository(dsl)
+    private val lotRepo = LedgerLotRepository(dsl)
+    private val reservationRepo = ReservationRepository(dsl)
 
     private val readCommittedTx =
         TransactionTemplate(transactionManager).apply {

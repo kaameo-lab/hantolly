@@ -1,9 +1,14 @@
 package com.hantolly.ledger
 
-import org.springframework.jdbc.core.simple.JdbcClient
+import com.hantolly.schema.jooq.tables.references.LEDGER_LOT
+import com.hantolly.schema.jooq.tables.references.RESERVATION
+import org.jooq.DSLContext
+import org.jooq.impl.DSL
+import org.jooq.types.DayToSecond
 import org.springframework.transaction.PlatformTransactionManager
 import org.springframework.transaction.TransactionDefinition
 import org.springframework.transaction.support.TransactionTemplate
+import java.time.Duration
 import java.time.Instant
 import java.util.UUID
 
@@ -14,12 +19,13 @@ import java.util.UUID
  * work runs in its own short READ COMMITTED transaction acquiring account(WALLET) FOR UPDATE first.
  */
 class LedgerMaintenanceService(
-    private val jdbc: JdbcClient,
+    private val dsl: DSLContext,
     private val ledger: LedgerEngine,
     transactionManager: PlatformTransactionManager,
 ) {
-    private val accountRepo = LedgerAccountRepository(jdbc)
-    private val journalRepo = JournalRepository(jdbc)
+    private val accountRepo = LedgerAccountRepository(dsl)
+    private val journalRepo = JournalRepository(dsl)
+    private val l = LEDGER_LOT
 
     private val readCommittedTx =
         TransactionTemplate(transactionManager).apply {
@@ -29,19 +35,13 @@ class LedgerMaintenanceService(
 
     fun expireReservations(limit: Int = 100): Int {
         val candidates =
-            jdbc
-                .sql(
-                    """
-                    SELECT id, tenant_id
-                      FROM reservation
-                     WHERE status = 'HELD' AND expires_at <= now()
-                     ORDER BY expires_at ASC
-                     LIMIT :limit
-                    """.trimIndent(),
-                ).param("limit", limit)
-                .query { rs, _ ->
-                    rs.getObject("id", UUID::class.java) to rs.getObject("tenant_id", UUID::class.java)
-                }.list()
+            dsl
+                .select(RESERVATION.ID, RESERVATION.TENANT_ID)
+                .from(RESERVATION)
+                .where(RESERVATION.STATUS.eq(ReservationStatus.HELD.name), RESERVATION.EXPIRES_AT.le(dbNow()))
+                .orderBy(RESERVATION.EXPIRES_AT.asc())
+                .limit(limit)
+                .fetch { it.req(RESERVATION.ID) to it.req(RESERVATION.TENANT_ID) }
 
         var expiredCount = 0
         for ((resId, tenantId) in candidates) {
@@ -59,18 +59,12 @@ class LedgerMaintenanceService(
 
     fun expireIdleLots(limit: Int = 100): Int {
         val customers =
-            jdbc
-                .sql(
-                    """
-                    SELECT DISTINCT tenant_id, customer_id
-                      FROM ledger_lot
-                     WHERE available > 0 AND expires_at <= now()
-                     LIMIT :limit
-                    """.trimIndent(),
-                ).param("limit", limit)
-                .query { rs, _ ->
-                    rs.getObject("tenant_id", UUID::class.java) to rs.getString("customer_id")
-                }.list()
+            dsl
+                .selectDistinct(l.TENANT_ID, l.CUSTOMER_ID)
+                .from(l)
+                .where(l.AVAILABLE.gt(0L), l.EXPIRES_AT.le(dbNow()))
+                .limit(limit)
+                .fetch { it.req(l.TENANT_ID) to it.req(l.CUSTOMER_ID) }
 
         return customers.count { (tenantId, customerId) ->
             ledger.expireCustomerOverdueLots(tenantId, customerId).micros > 0L
@@ -83,28 +77,25 @@ class LedgerMaintenanceService(
      */
     fun emitExpiryNotices(limit: Int = 200): Int {
         val candidates =
-            jdbc
-                .sql(
-                    """
-                    SELECT id, tenant_id, customer_id
-                      FROM ledger_lot
-                     WHERE paid_minor > 0
-                       AND available > 0
-                       AND expires_at IS NOT NULL
-                       AND expires_at > now()
-                       AND expires_at <= now() + interval '30 days'
-                       AND notify_stage <> 'D1'
-                     ORDER BY expires_at ASC, id ASC
-                     LIMIT :limit
-                    """.trimIndent(),
-                ).param("limit", limit)
-                .query { rs, _ ->
+            dsl
+                .select(l.ID, l.TENANT_ID, l.CUSTOMER_ID)
+                .from(l)
+                .where(
+                    l.PAID_MINOR.gt(0L),
+                    l.AVAILABLE.gt(0L),
+                    l.EXPIRES_AT.isNotNull,
+                    l.EXPIRES_AT.gt(dbNow()),
+                    l.EXPIRES_AT.le(dbNowPlusDays(30)),
+                    l.NOTIFY_STAGE.ne(NotifyStage.D1.name),
+                ).orderBy(l.EXPIRES_AT.asc(), l.ID.asc())
+                .limit(limit)
+                .fetch {
                     NoticeCandidate(
-                        lotId = rs.getObject("id", UUID::class.java),
-                        tenantId = rs.getObject("tenant_id", UUID::class.java),
-                        customerId = rs.getString("customer_id"),
+                        lotId = it.req(l.ID),
+                        tenantId = it.req(l.TENANT_ID),
+                        customerId = it.req(l.CUSTOMER_ID),
                     )
-                }.list()
+                }
 
         return candidates.count { emitNoticeForLot(it) }
     }
@@ -118,11 +109,11 @@ class LedgerMaintenanceService(
                 return@execute false
             }
 
-            jdbc
-                .sql("UPDATE ledger_lot SET notify_stage = :stage WHERE id = :id")
-                .param("stage", row.targetStage.name)
-                .param("id", candidate.lotId)
-                .update()
+            dsl
+                .update(l)
+                .set(l.NOTIFY_STAGE, row.targetStage.name)
+                .where(l.ID.eq(candidate.lotId))
+                .execute()
 
             journalRepo.recordExpiringOutbox(
                 tenantId = candidate.tenantId,
@@ -135,35 +126,36 @@ class LedgerMaintenanceService(
             true
         }
 
-    private fun lockExpiringLot(lotId: UUID): LockedNoticeRow? =
-        jdbc
-            .sql(
-                """
-                SELECT available, notify_stage, expires_at,
-                       CASE
-                         WHEN expires_at <= now() + interval '1 day'  THEN 'D1'
-                         WHEN expires_at <= now() + interval '7 days' THEN 'D7'
-                         WHEN expires_at <= now() + interval '30 days' THEN 'D30'
-                         ELSE 'NONE'
-                       END AS target_stage
-                  FROM ledger_lot
-                 WHERE id = :id
-                   AND paid_minor > 0
-                   AND available > 0
-                   AND expires_at IS NOT NULL
-                   AND expires_at > now()
-                 FOR UPDATE
-                """.trimIndent(),
-            ).param("id", lotId)
-            .query { rs, _ ->
+    private fun lockExpiringLot(lotId: UUID): LockedNoticeRow? {
+        val targetStage =
+            DSL
+                .case_()
+                .`when`(l.EXPIRES_AT.le(dbNowPlusDays(1)), NotifyStage.D1.name)
+                .`when`(l.EXPIRES_AT.le(dbNowPlusDays(7)), NotifyStage.D7.name)
+                .`when`(l.EXPIRES_AT.le(dbNowPlusDays(30)), NotifyStage.D30.name)
+                .else_(NotifyStage.NONE.name)
+                .`as`("target_stage")
+        return dsl
+            .select(l.AVAILABLE, l.NOTIFY_STAGE, l.EXPIRES_AT, targetStage)
+            .from(l)
+            .where(
+                l.ID.eq(lotId),
+                l.PAID_MINOR.gt(0L),
+                l.AVAILABLE.gt(0L),
+                l.EXPIRES_AT.isNotNull,
+                l.EXPIRES_AT.gt(dbNow()),
+            ).forUpdate()
+            .fetchOne {
                 LockedNoticeRow(
-                    available = rs.getLong("available"),
-                    currentStage = NotifyStage.valueOf(rs.getString("notify_stage")),
-                    targetStage = NotifyStage.valueOf(rs.getString("target_stage")),
-                    expiresAt = rs.getTimestamp("expires_at").toInstant(),
+                    available = it.req(l.AVAILABLE),
+                    currentStage = NotifyStage.valueOf(it.req(l.NOTIFY_STAGE)),
+                    targetStage = NotifyStage.valueOf(it.req(targetStage)),
+                    expiresAt = it.req(l.EXPIRES_AT).toInstant(),
                 )
-            }.optional()
-            .orElse(null)
+            }
+    }
+
+    private fun dbNowPlusDays(days: Long) = dbNow().plus(DayToSecond.valueOf(Duration.ofDays(days)))
 
     private enum class NotifyStage(
         val rank: Int,

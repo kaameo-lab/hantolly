@@ -1,13 +1,15 @@
 package com.hantolly.ledger
 
-import org.springframework.jdbc.core.SqlParameterValue
-import org.springframework.jdbc.core.simple.JdbcClient
-import java.sql.ResultSet
-import java.sql.Timestamp
-import java.sql.Types
+import com.hantolly.schema.jooq.tables.references.LOT_HOLD
+import com.hantolly.schema.jooq.tables.references.RESERVATION
+import org.jooq.Condition
+import org.jooq.DSLContext
+import org.jooq.Record
+import org.jooq.impl.DSL
+import org.jooq.types.DayToSecond
+import java.math.BigDecimal
+import java.time.Duration
 import java.time.Instant
-import java.time.OffsetDateTime
-import java.time.ZoneOffset
 import java.util.UUID
 
 internal data class ReservationRow(
@@ -50,42 +52,36 @@ internal data class ReservationInsertSpec(
 )
 
 internal class ReservationRepository(
-    private val jdbc: JdbcClient,
+    private val dsl: DSLContext,
 ) {
+    private val r = RESERVATION
+
     fun computeExpiry(ttlSeconds: Long): Instant =
-        jdbc
-            .sql("SELECT now() + make_interval(secs => :ttl) AS exp")
-            .param("ttl", ttlSeconds.toDouble())
-            .query(Timestamp::class.java)
-            .single()
-            .toInstant()
+        requireNotNull(
+            dsl
+                .select(dbNow().plus(DayToSecond.valueOf(Duration.ofSeconds(ttlSeconds))))
+                .fetchSingle()
+                .value1(),
+        ).toInstant()
 
     fun insert(spec: ReservationInsertSpec) {
-        jdbc
-            .sql(
-                """
-                INSERT INTO reservation (
-                  id, tenant_id, customer_id, feature, idem_key, quantity, price_from, unit_price, amount, status, expires_at,
-                  arrears_held, shortfall_limit, arrears_owed_before
-                ) VALUES (
-                  :id, :tenantId, :customerId, :feature, :idemKey, :quantity, :priceFrom, :unitPrice, :amount, 'HELD', :expiresAt,
-                  :arrearsHeld, :shortfallLimit, :owedBefore
-                )
-                """.trimIndent(),
-            ).param("id", spec.id)
-            .param("tenantId", spec.tenantId)
-            .param("customerId", spec.customerId)
-            .param("feature", spec.feature)
-            .param("idemKey", spec.idemKey)
-            .param("quantity", spec.quantity)
-            .param("priceFrom", OffsetDateTime.ofInstant(spec.priceFrom, ZoneOffset.UTC))
-            .param("unitPrice", spec.unitPrice)
-            .param("amount", spec.amount)
-            .param("expiresAt", OffsetDateTime.ofInstant(spec.expiresAt, ZoneOffset.UTC))
-            .param("arrearsHeld", spec.arrearsHeld)
-            .param("shortfallLimit", SqlParameterValue(Types.BIGINT, spec.shortfallLimit))
-            .param("owedBefore", SqlParameterValue(Types.BIGINT, spec.arrearsOwedBefore))
-            .update()
+        dsl
+            .insertInto(r)
+            .set(r.ID, spec.id)
+            .set(r.TENANT_ID, spec.tenantId)
+            .set(r.CUSTOMER_ID, spec.customerId)
+            .set(r.FEATURE, spec.feature)
+            .set(r.IDEM_KEY, spec.idemKey)
+            .set(r.QUANTITY, spec.quantity)
+            .set(r.PRICE_FROM, spec.priceFrom.toUtc())
+            .set(r.UNIT_PRICE, spec.unitPrice)
+            .set(r.AMOUNT, spec.amount)
+            .set(r.STATUS, ReservationStatus.HELD.name)
+            .set(r.EXPIRES_AT, spec.expiresAt.toUtc())
+            .set(r.ARREARS_HELD, spec.arrearsHeld)
+            .set(r.SHORTFALL_LIMIT, spec.shortfallLimit)
+            .set(r.ARREARS_OWED_BEFORE, spec.arrearsOwedBefore)
+            .execute()
     }
 
     /** Arrears currently held by this customer's open reservations; they count toward the shortfall limit. */
@@ -94,88 +90,54 @@ internal class ReservationRepository(
         customerId: String,
         excludeReservationId: UUID? = null,
     ): Long =
-        jdbc
-            .sql(
-                """
-                SELECT COALESCE(SUM(arrears_held), 0)
-                  FROM reservation
-                 WHERE tenant_id = :tenantId AND customer_id = :customerId AND status = 'HELD'
-                   AND (CAST(:excludeId AS uuid) IS NULL OR id <> :excludeId)
-                """.trimIndent(),
-            ).param("tenantId", tenantId)
-            .param("customerId", customerId)
-            .param("excludeId", SqlParameterValue(Types.OTHER, excludeReservationId))
-            .query(Long::class.java)
-            .single()
+        dsl
+            .select(DSL.coalesce(DSL.sum(r.ARREARS_HELD), BigDecimal.ZERO))
+            .from(r)
+            .where(
+                r.TENANT_ID.eq(tenantId),
+                r.CUSTOMER_ID.eq(customerId),
+                r.STATUS.eq(ReservationStatus.HELD.name),
+                excludeReservationId?.let { r.ID.ne(it) } ?: DSL.noCondition(),
+            ).fetchSingle()
+            .value1()
+            .longValueExact()
 
     fun findCustomerId(
         tenantId: UUID,
         reservationId: UUID,
     ): String? =
-        jdbc
-            .sql("SELECT customer_id FROM reservation WHERE id = :id AND tenant_id = :tenantId")
-            .param("id", reservationId)
-            .param("tenantId", tenantId)
-            .query(String::class.java)
-            .optional()
-            .orElse(null)
+        dsl
+            .select(r.CUSTOMER_ID)
+            .from(r)
+            .where(r.ID.eq(reservationId), r.TENANT_ID.eq(tenantId))
+            .fetchOne(r.CUSTOMER_ID)
 
     fun lockForUpdate(
         tenantId: UUID,
         reservationId: UUID,
-    ): ReservationRow =
-        jdbc
-            .sql(
-                """
-                SELECT id, tenant_id, customer_id, feature, quantity, unit_price, amount, status,
-                       arrears_held, shortfall_limit, arrears_owed_before
-                  FROM reservation
-                 WHERE id = :id AND tenant_id = :tenantId
-                 FOR UPDATE
-                """.trimIndent(),
-            ).param("id", reservationId)
-            .param("tenantId", tenantId)
-            .query { rs, _ -> mapReservation(rs) }
-            .single()
+    ): ReservationRow = lockWhere(r.ID.eq(reservationId), r.TENANT_ID.eq(tenantId)).fetchSingle(::mapReservation)
 
     fun lockByOriginKey(
         tenantId: UUID,
         customerId: String,
         originKey: String,
     ): ReservationRow? =
-        jdbc
-            .sql(
-                """
-                SELECT id, tenant_id, customer_id, feature, quantity, unit_price, amount, status,
-                       arrears_held, shortfall_limit, arrears_owed_before
-                  FROM reservation
-                 WHERE tenant_id = :tenantId AND customer_id = :customerId AND idem_key = :originKey
-                 FOR UPDATE
-                """.trimIndent(),
-            ).param("tenantId", tenantId)
-            .param("customerId", customerId)
-            .param("originKey", originKey)
-            .query { rs, _ -> mapReservation(rs) }
-            .optional()
-            .orElse(null)
+        lockWhere(r.TENANT_ID.eq(tenantId), r.CUSTOMER_ID.eq(customerId), r.IDEM_KEY.eq(originKey))
+            .fetchOne(::mapReservation)
 
     fun findLotHolds(reservationId: UUID): List<LotHoldRow> =
-        jdbc
-            .sql(
-                """
-                SELECT lot_id, hold_order, amount
-                  FROM lot_hold
-                 WHERE reservation_id = :resId
-                 ORDER BY hold_order ASC
-                """.trimIndent(),
-            ).param("resId", reservationId)
-            .query { rs, _ ->
+        dsl
+            .select(LOT_HOLD.LOT_ID, LOT_HOLD.HOLD_ORDER, LOT_HOLD.AMOUNT)
+            .from(LOT_HOLD)
+            .where(LOT_HOLD.RESERVATION_ID.eq(reservationId))
+            .orderBy(LOT_HOLD.HOLD_ORDER.asc())
+            .fetch {
                 LotHoldRow(
-                    lotId = rs.getObject("lot_id", UUID::class.java),
-                    holdOrder = rs.getInt("hold_order"),
-                    amount = rs.getLong("amount"),
+                    lotId = it.req(LOT_HOLD.LOT_ID),
+                    holdOrder = it.req(LOT_HOLD.HOLD_ORDER),
+                    amount = it.req(LOT_HOLD.AMOUNT),
                 )
-            }.list()
+            }
 
     fun insertLotHold(
         reservationId: UUID,
@@ -183,17 +145,13 @@ internal class ReservationRepository(
         holdOrder: Int,
         amount: Long,
     ) {
-        jdbc
-            .sql(
-                """
-                INSERT INTO lot_hold (reservation_id, lot_id, hold_order, amount)
-                VALUES (:resId, :lotId, :holdOrder, :amount)
-                """.trimIndent(),
-            ).param("resId", reservationId)
-            .param("lotId", lotId)
-            .param("holdOrder", holdOrder)
-            .param("amount", amount)
-            .update()
+        dsl
+            .insertInto(LOT_HOLD)
+            .set(LOT_HOLD.RESERVATION_ID, reservationId)
+            .set(LOT_HOLD.LOT_ID, lotId)
+            .set(LOT_HOLD.HOLD_ORDER, holdOrder)
+            .set(LOT_HOLD.AMOUNT, amount)
+            .execute()
     }
 
     fun markFinalized(
@@ -202,32 +160,45 @@ internal class ReservationRepository(
         committedAmount: Long,
         requestId: String? = null,
     ) {
-        jdbc
-            .sql(
-                """
-                UPDATE reservation
-                   SET status = :status, committed = :committed, request_id = :reqId
-                 WHERE id = :id
-                """.trimIndent(),
-            ).param("status", status.name)
-            .param("committed", committedAmount)
-            .param("reqId", requestId)
-            .param("id", reservationId)
-            .update()
+        dsl
+            .update(r)
+            .set(r.STATUS, status.name)
+            .set(r.COMMITTED, committedAmount)
+            .set(r.REQUEST_ID, requestId)
+            .where(r.ID.eq(reservationId))
+            .execute()
     }
 
-    private fun mapReservation(rs: ResultSet): ReservationRow =
+    private fun lockWhere(vararg conditions: Condition) =
+        dsl
+            .select(
+                r.ID,
+                r.TENANT_ID,
+                r.CUSTOMER_ID,
+                r.FEATURE,
+                r.QUANTITY,
+                r.UNIT_PRICE,
+                r.AMOUNT,
+                r.STATUS,
+                r.ARREARS_HELD,
+                r.SHORTFALL_LIMIT,
+                r.ARREARS_OWED_BEFORE,
+            ).from(r)
+            .where(*conditions)
+            .forUpdate()
+
+    private fun mapReservation(rec: Record): ReservationRow =
         ReservationRow(
-            id = rs.getObject("id", UUID::class.java),
-            tenantId = rs.getObject("tenant_id", UUID::class.java),
-            customerId = rs.getString("customer_id"),
-            feature = rs.getString("feature"),
-            quantity = rs.getLong("quantity"),
-            unitPrice = rs.getLong("unit_price"),
-            amount = rs.getLong("amount"),
-            status = ReservationStatus.valueOf(rs.getString("status")),
-            arrearsHeld = rs.getLong("arrears_held"),
-            shortfallLimit = (rs.getObject("shortfall_limit") as? Number)?.toLong(),
-            arrearsOwedBefore = (rs.getObject("arrears_owed_before") as? Number)?.toLong(),
+            id = rec.req(r.ID),
+            tenantId = rec.req(r.TENANT_ID),
+            customerId = rec.req(r.CUSTOMER_ID),
+            feature = rec.req(r.FEATURE),
+            quantity = rec.req(r.QUANTITY),
+            unitPrice = rec.req(r.UNIT_PRICE),
+            amount = rec.req(r.AMOUNT),
+            status = ReservationStatus.valueOf(rec.req(r.STATUS)),
+            arrearsHeld = rec.req(r.ARREARS_HELD),
+            shortfallLimit = rec.get(r.SHORTFALL_LIMIT),
+            arrearsOwedBefore = rec.get(r.ARREARS_OWED_BEFORE),
         )
 }

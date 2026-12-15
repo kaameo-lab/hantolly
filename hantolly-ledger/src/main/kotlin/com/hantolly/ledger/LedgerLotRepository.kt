@@ -2,12 +2,17 @@ package com.hantolly.ledger
 
 import com.hantolly.core.LedgerAmount
 import com.hantolly.core.UuidV7
-import org.springframework.jdbc.core.SqlParameterValue
-import org.springframework.jdbc.core.simple.JdbcClient
-import java.sql.Types
+import com.hantolly.schema.jooq.tables.references.ARREARS_ITEM
+import com.hantolly.schema.jooq.tables.references.LEDGER_LOT
+import com.hantolly.schema.jooq.tables.references.LOT_CONSUMPTION
+import com.hantolly.schema.jooq.tables.references.UNCOLLECTED_USAGE
+import org.jooq.Condition
+import org.jooq.DSLContext
+import org.jooq.Field
+import org.jooq.impl.DSL
+import org.jooq.types.YearToMonth
+import java.math.BigDecimal
 import java.time.Instant
-import java.time.OffsetDateTime
-import java.time.ZoneOffset
 import java.util.UUID
 
 internal data class LotInsertSpec(
@@ -67,29 +72,25 @@ internal data class LotConsumptionInsert(
 )
 
 internal class LedgerLotRepository(
-    private val jdbc: JdbcClient,
+    private val dsl: DSLContext,
 ) {
+    private val l = LEDGER_LOT
+    private val a = ARREARS_ITEM
+
     fun insertLot(spec: LotInsertSpec): UUID {
         val lotId = UuidV7.generate()
-        jdbc
-            .sql(
-                """
-                INSERT INTO ledger_lot (
-                  id, tenant_id, customer_id, granted, available, paid_minor, expires_at, source_type, source_ref
-                ) VALUES (
-                  :id, :tenantId, :customerId, :granted, :available, :paidMinor, :expiresAt, :sourceType, :sourceRef
-                )
-                """.trimIndent(),
-            ).param("id", lotId)
-            .param("tenantId", spec.tenantId)
-            .param("customerId", spec.customerId)
-            .param("granted", spec.grantedMicros)
-            .param("available", spec.grantedMicros)
-            .param("paidMinor", spec.paidMinor)
-            .param("expiresAt", spec.expiresAt?.let { OffsetDateTime.ofInstant(it, ZoneOffset.UTC) })
-            .param("sourceType", spec.sourceType.name)
-            .param("sourceRef", spec.sourceRef)
-            .update()
+        dsl
+            .insertInto(l)
+            .set(l.ID, lotId)
+            .set(l.TENANT_ID, spec.tenantId)
+            .set(l.CUSTOMER_ID, spec.customerId)
+            .set(l.GRANTED, spec.grantedMicros)
+            .set(l.AVAILABLE, spec.grantedMicros)
+            .set(l.PAID_MINOR, spec.paidMinor)
+            .set(l.EXPIRES_AT, spec.expiresAt?.toUtc())
+            .set(l.SOURCE_TYPE, spec.sourceType.name)
+            .set(l.SOURCE_REF, spec.sourceRef)
+            .execute()
         return lotId
     }
 
@@ -97,168 +98,106 @@ internal class LedgerLotRepository(
         tenantId: UUID,
         customerId: String,
     ): List<ActiveLotRow> =
-        jdbc
-            .sql(
-                """
-                SELECT id, granted, available, consumed, paid_minor, recognized_minor
-                  FROM ledger_lot
-                 WHERE tenant_id = :tenantId
-                   AND customer_id = :customerId
-                   AND available > 0
-                   AND (expires_at IS NULL OR expires_at > now())
-                 ORDER BY expires_at NULLS LAST, id ASC
-                 FOR UPDATE
-                """.trimIndent(),
-            ).param("tenantId", tenantId)
-            .param("customerId", customerId)
-            .query { rs, _ ->
+        dsl
+            .select(l.ID, l.GRANTED, l.AVAILABLE, l.CONSUMED, l.PAID_MINOR, l.RECOGNIZED_MINOR)
+            .from(l)
+            .where(
+                l.TENANT_ID.eq(tenantId),
+                l.CUSTOMER_ID.eq(customerId),
+                l.AVAILABLE.gt(0L),
+                l.EXPIRES_AT.isNull.or(l.EXPIRES_AT.gt(dbNow())),
+            ).orderBy(l.EXPIRES_AT.asc().nullsLast(), l.ID.asc())
+            .forUpdate()
+            .fetch {
                 ActiveLotRow(
-                    id = rs.getObject("id", UUID::class.java),
-                    granted = rs.getLong("granted"),
-                    available = rs.getLong("available"),
-                    consumed = rs.getLong("consumed"),
-                    paidMinor = rs.getLong("paid_minor"),
-                    recognizedMinor = rs.getLong("recognized_minor"),
+                    id = it.req(l.ID),
+                    granted = it.req(l.GRANTED),
+                    available = it.req(l.AVAILABLE),
+                    consumed = it.req(l.CONSUMED),
+                    paidMinor = it.req(l.PAID_MINOR),
+                    recognizedMinor = it.req(l.RECOGNIZED_MINOR),
                 )
-            }.list()
+            }
 
     fun lockLotsById(lotIds: List<UUID>): Map<UUID, LockedLotRow> {
         if (lotIds.isEmpty()) return emptyMap()
-        return jdbc
-            .sql(
-                """
-                SELECT id, granted, consumed, paid_minor, recognized_minor,
-                       (expires_at IS NOT NULL AND expires_at <= now()) AS is_expired_now
-                  FROM ledger_lot
-                 WHERE id IN (:ids)
-                 ORDER BY id ASC
-                 FOR UPDATE
-                """.trimIndent(),
-            ).param("ids", lotIds.distinct())
-            .query { rs, _ ->
+        val isExpiredNow = DSL.field(l.EXPIRES_AT.isNotNull.and(l.EXPIRES_AT.le(dbNow()))).`as`("is_expired_now")
+        return dsl
+            .select(l.ID, l.GRANTED, l.CONSUMED, l.PAID_MINOR, l.RECOGNIZED_MINOR, isExpiredNow)
+            .from(l)
+            .where(l.ID.`in`(lotIds.distinct()))
+            .orderBy(l.ID.asc())
+            .forUpdate()
+            .fetch {
                 LockedLotRow(
-                    id = rs.getObject("id", UUID::class.java),
-                    granted = rs.getLong("granted"),
-                    consumed = rs.getLong("consumed"),
-                    paidMinor = rs.getLong("paid_minor"),
-                    recognizedMinor = rs.getLong("recognized_minor"),
-                    isExpiredNow = rs.getBoolean("is_expired_now"),
+                    id = it.req(l.ID),
+                    granted = it.req(l.GRANTED),
+                    consumed = it.req(l.CONSUMED),
+                    paidMinor = it.req(l.PAID_MINOR),
+                    recognizedMinor = it.req(l.RECOGNIZED_MINOR),
+                    isExpiredNow = it.req(isExpiredNow),
                 )
-            }.list()
-            .associateBy { it.id }
+            }.associateBy { it.id }
     }
 
     fun lockOverdueLots(
         tenantId: UUID,
         customerId: String,
     ): List<Pair<UUID, Long>> =
-        jdbc
-            .sql(
-                """
-                SELECT id, available
-                  FROM ledger_lot
-                 WHERE tenant_id = :tenantId
-                   AND customer_id = :customerId
-                   AND available > 0
-                   AND expires_at <= now()
-                 ORDER BY id ASC
-                 FOR UPDATE
-                """.trimIndent(),
-            ).param("tenantId", tenantId)
-            .param("customerId", customerId)
-            .query { rs, _ -> rs.getObject("id", UUID::class.java) to rs.getLong("available") }
-            .list()
+        dsl
+            .select(l.ID, l.AVAILABLE)
+            .from(l)
+            .where(
+                l.TENANT_ID.eq(tenantId),
+                l.CUSTOMER_ID.eq(customerId),
+                l.AVAILABLE.gt(0L),
+                l.EXPIRES_AT.le(dbNow()),
+            ).orderBy(l.ID.asc())
+            .forUpdate()
+            .fetch { it.req(l.ID) to it.req(l.AVAILABLE) }
 
     fun markLotExpired(lotId: UUID) {
-        jdbc
-            .sql("UPDATE ledger_lot SET expired = expired + available, available = 0 WHERE id = :id")
-            .param("id", lotId)
-            .update()
+        dsl
+            .update(l)
+            .set(l.EXPIRED, l.EXPIRED.plus(l.AVAILABLE))
+            .set(l.AVAILABLE, 0L)
+            .where(l.ID.eq(lotId))
+            .execute()
     }
 
     fun holdFromLot(
         lotId: UUID,
         amount: Long,
-    ) {
-        jdbc
-            .sql("UPDATE ledger_lot SET available = available - :amt, held = held + :amt WHERE id = :id")
-            .param("amt", amount)
-            .param("id", lotId)
-            .update()
-    }
+    ) = move(lotId, amount, from = l.AVAILABLE, to = l.HELD)
 
     fun releaseHeldToAvailable(
         lotId: UUID,
         amount: Long,
-    ) {
-        jdbc
-            .sql("UPDATE ledger_lot SET held = held - :amt, available = available + :amt WHERE id = :id")
-            .param("amt", amount)
-            .param("id", lotId)
-            .update()
-    }
+    ) = move(lotId, amount, from = l.HELD, to = l.AVAILABLE)
 
     fun releaseHeldToExpired(
         lotId: UUID,
         amount: Long,
-    ) {
-        jdbc
-            .sql("UPDATE ledger_lot SET held = held - :amt, expired = expired + :amt WHERE id = :id")
-            .param("amt", amount)
-            .param("id", lotId)
-            .update()
-    }
+    ) = move(lotId, amount, from = l.HELD, to = l.EXPIRED)
+
+    fun deductAvailableAsRefunded(
+        lotId: UUID,
+        amount: Long,
+    ) = move(lotId, amount, from = l.AVAILABLE, to = l.REFUNDED)
 
     fun consumeFromHeld(
         lotId: UUID,
         used: Long,
         newConsumed: Long,
         newRecognized: Long,
-    ) {
-        jdbc
-            .sql(
-                """
-                UPDATE ledger_lot
-                   SET held = held - :used, consumed = :newConsumed, recognized_minor = :newRec
-                 WHERE id = :id
-                """.trimIndent(),
-            ).param("used", used)
-            .param("newConsumed", newConsumed)
-            .param("newRec", newRecognized)
-            .param("id", lotId)
-            .update()
-    }
+    ) = consume(lotId, l.HELD, used, newConsumed, newRecognized)
 
     fun consumeFromAvailable(
         lotId: UUID,
         taken: Long,
         newConsumed: Long,
         newRecognized: Long,
-    ) {
-        jdbc
-            .sql(
-                """
-                UPDATE ledger_lot
-                   SET available = available - :taken, consumed = :newConsumed, recognized_minor = :newRec
-                 WHERE id = :id
-                """.trimIndent(),
-            ).param("taken", taken)
-            .param("newConsumed", newConsumed)
-            .param("newRec", newRecognized)
-            .param("id", lotId)
-            .update()
-    }
-
-    fun deductAvailableAsRefunded(
-        lotId: UUID,
-        amount: Long,
-    ) {
-        jdbc
-            .sql("UPDATE ledger_lot SET available = available - :amt, refunded = refunded + :amt WHERE id = :id")
-            .param("amt", amount)
-            .param("id", lotId)
-            .update()
-    }
+    ) = consume(lotId, l.AVAILABLE, taken, newConsumed, newRecognized)
 
     fun updateAfterSettlement(
         lotId: UUID,
@@ -266,34 +205,26 @@ internal class LedgerLotRepository(
         consumed: Long,
         recognized: Long,
     ) {
-        jdbc
-            .sql(
-                """
-                UPDATE ledger_lot
-                   SET available = :available, consumed = :consumed, recognized_minor = :recognized
-                 WHERE id = :id
-                """.trimIndent(),
-            ).param("available", available)
-            .param("consumed", consumed)
-            .param("recognized", recognized)
-            .param("id", lotId)
-            .update()
+        dsl
+            .update(l)
+            .set(l.AVAILABLE, available)
+            .set(l.CONSUMED, consumed)
+            .set(l.RECOGNIZED_MINOR, recognized)
+            .where(l.ID.eq(lotId))
+            .execute()
     }
 
     fun insertConsumption(record: LotConsumptionInsert) {
-        jdbc
-            .sql(
-                """
-                INSERT INTO lot_consumption (txn_id, lot_id, feature, amount, revenue_minor, occurred_at)
-                VALUES (:txnId, :lotId, :feature, :amount, :revenueMinor, COALESCE(CAST(:occurredAt AS timestamptz), now()))
-                """.trimIndent(),
-            ).param("txnId", record.txnId)
-            .param("lotId", record.lotId)
-            .param("feature", record.feature)
-            .param("amount", record.amount)
-            .param("revenueMinor", record.revenueMinor)
-            .param("occurredAt", nullableTimestampParam(record.occurredAt))
-            .update()
+        val c = LOT_CONSUMPTION
+        dsl
+            .insertInto(c)
+            .set(c.TXN_ID, record.txnId)
+            .set(c.LOT_ID, record.lotId)
+            .set(c.FEATURE, record.feature)
+            .set(c.AMOUNT, record.amount)
+            .set(c.REVENUE_MINOR, record.revenueMinor)
+            .set(c.OCCURRED_AT, c.OCCURRED_AT.valueOrDbNow(record.occurredAt))
+            .execute()
     }
 
     fun insertArrearsItem(
@@ -307,109 +238,88 @@ internal class LedgerLotRepository(
         shortfallLimit: Long? = null,
         owedBefore: Long? = null,
     ) {
-        jdbc
-            .sql(
-                """
-                INSERT INTO arrears_item (
-                  txn_id, tenant_id, customer_id, feature, amount, settled, occurred_at, reason, shortfall_limit, owed_before
-                )
-                VALUES (:txnId, :tenantId, :customerId, :feature, :amount, 0,
-                        COALESCE(CAST(:occurredAt AS timestamptz), now()), :reason, :shortfallLimit, :owedBefore)
-                """.trimIndent(),
-            ).param("txnId", txnId)
-            .param("reason", reason.name)
-            .param("shortfallLimit", SqlParameterValue(Types.BIGINT, shortfallLimit))
-            .param("owedBefore", SqlParameterValue(Types.BIGINT, owedBefore))
-            .param("tenantId", tenantId)
-            .param("customerId", customerId)
-            .param("feature", feature)
-            .param("amount", amount)
-            .param("occurredAt", nullableTimestampParam(occurredAt))
-            .update()
+        dsl
+            .insertInto(a)
+            .set(a.TXN_ID, txnId)
+            .set(a.TENANT_ID, tenantId)
+            .set(a.CUSTOMER_ID, customerId)
+            .set(a.FEATURE, feature)
+            .set(a.AMOUNT, amount)
+            .set(a.SETTLED, 0L)
+            .set(a.OCCURRED_AT, a.OCCURRED_AT.valueOrDbNow(occurredAt))
+            .set(a.REASON, reason.name)
+            .set(a.SHORTFALL_LIMIT, shortfallLimit)
+            .set(a.OWED_BEFORE, owedBefore)
+            .execute()
     }
 
     fun lockUnsettledArrears(
         tenantId: UUID,
         customerId: String,
     ): List<ArrearsRow> =
-        jdbc
-            .sql(
-                """
-                SELECT id, txn_id, feature, amount, settled, occurred_at
-                  FROM arrears_item
-                 WHERE tenant_id = :tenantId AND customer_id = :customerId AND settled < amount
-                 ORDER BY txn_id ASC, id ASC
-                 FOR UPDATE
-                """.trimIndent(),
-            ).param("tenantId", tenantId)
-            .param("customerId", customerId)
-            .query { rs, _ ->
+        dsl
+            .select(a.ID, a.TXN_ID, a.FEATURE, a.AMOUNT, a.SETTLED, a.OCCURRED_AT)
+            .from(a)
+            .where(a.TENANT_ID.eq(tenantId), a.CUSTOMER_ID.eq(customerId), a.SETTLED.lt(a.AMOUNT))
+            .orderBy(a.TXN_ID.asc(), a.ID.asc())
+            .forUpdate()
+            .fetch {
                 ArrearsRow(
-                    id = rs.getLong("id"),
-                    txnId = rs.getObject("txn_id", UUID::class.java),
-                    feature = rs.getString("feature"),
-                    amount = rs.getLong("amount"),
-                    settled = rs.getLong("settled"),
-                    occurredAt = rs.getTimestamp("occurred_at").toInstant(),
+                    id = it.req(a.ID),
+                    txnId = it.req(a.TXN_ID),
+                    feature = it.req(a.FEATURE),
+                    amount = it.req(a.AMOUNT),
+                    settled = it.req(a.SETTLED),
+                    occurredAt = it.req(a.OCCURRED_AT).toInstant(),
                 )
-            }.list()
+            }
 
     fun incrementArrearsSettled(
         itemId: Long,
         paid: Long,
     ) {
-        jdbc
-            .sql("UPDATE arrears_item SET settled = settled + :paid WHERE id = :id")
-            .param("paid", paid)
-            .param("id", itemId)
-            .update()
+        dsl
+            .update(a)
+            .set(a.SETTLED, a.SETTLED.plus(paid))
+            .where(a.ID.eq(itemId))
+            .execute()
     }
 
     /** Outstanding Arrears that count toward the shortfall limit (everything except outage Arrears). */
     fun sumOutstandingNonOutageArrears(
         tenantId: UUID,
         customerId: String,
-    ): Long =
-        jdbc
-            .sql(
-                """
-                SELECT COALESCE(SUM(amount - settled), 0)
-                  FROM arrears_item
-                 WHERE tenant_id = :tenantId AND customer_id = :customerId
-                   AND settled < amount AND reason <> 'OUTAGE'
-                """.trimIndent(),
-            ).param("tenantId", tenantId)
-            .param("customerId", customerId)
-            .query(Long::class.java)
-            .single()
+    ): Long = sumOpenArrears(tenantId, customerId, a.REASON.ne(ArrearsReason.OUTAGE.name))
 
     /** Open (unsettled) Arrears items, which a manual settlement can pay. */
     fun sumOpenArrears(
         tenantId: UUID,
         customerId: String,
+    ): Long = sumOpenArrears(tenantId, customerId, DSL.noCondition())
+
+    private fun sumOpenArrears(
+        tenantId: UUID,
+        customerId: String,
+        extra: Condition,
     ): Long =
-        jdbc
-            .sql(
-                """
-                SELECT COALESCE(SUM(amount - settled), 0)
-                  FROM arrears_item
-                 WHERE tenant_id = :tenantId AND customer_id = :customerId AND settled < amount
-                """.trimIndent(),
-            ).param("tenantId", tenantId)
-            .param("customerId", customerId)
-            .query(Long::class.java)
-            .single()
+        dsl
+            .select(DSL.coalesce(DSL.sum(a.AMOUNT.minus(a.SETTLED)), BigDecimal.ZERO))
+            .from(a)
+            .where(a.TENANT_ID.eq(tenantId), a.CUSTOMER_ID.eq(customerId), a.SETTLED.lt(a.AMOUNT), extra)
+            .fetchSingle()
+            .value1()
+            .longValueExact()
 
     fun postpaidLotExists(
         tenantId: UUID,
         paymentRef: String,
     ): Boolean =
-        jdbc
-            .sql("SELECT EXISTS (SELECT 1 FROM ledger_lot WHERE tenant_id = :tenantId AND source_type = 'POSTPAID' AND source_ref = :ref)")
-            .param("tenantId", tenantId)
-            .param("ref", paymentRef)
-            .query(Boolean::class.java)
-            .single()
+        dsl.fetchExists(
+            l,
+            l.TENANT_ID.eq(tenantId),
+            l.SOURCE_TYPE.eq(LotSourceType.POSTPAID.name),
+            l.SOURCE_REF.eq(paymentRef),
+        )
 
     fun insertUncollected(
         tenantId: UUID,
@@ -420,141 +330,146 @@ internal class LedgerLotRepository(
         amount: Long,
         occurredAt: Instant?,
     ) {
-        jdbc
-            .sql(
-                """
-                INSERT INTO uncollected_usage (tenant_id, customer_id, feature, txn_id, reservation_id, amount, occurred_at)
-                VALUES (:tenantId, :customerId, :feature, :txnId, :reservationId, :amount,
-                        COALESCE(CAST(:occurredAt AS timestamptz), now()))
-                """.trimIndent(),
-            ).param("tenantId", tenantId)
-            .param("customerId", customerId)
-            .param("feature", feature)
-            .param("txnId", SqlParameterValue(Types.OTHER, txnId))
-            .param("reservationId", SqlParameterValue(Types.OTHER, reservationId))
-            .param("amount", amount)
-            .param("occurredAt", nullableTimestampParam(occurredAt))
-            .update()
+        val u = UNCOLLECTED_USAGE
+        dsl
+            .insertInto(u)
+            .set(u.TENANT_ID, tenantId)
+            .set(u.CUSTOMER_ID, customerId)
+            .set(u.FEATURE, feature)
+            .set(u.TXN_ID, txnId)
+            .set(u.RESERVATION_ID, reservationId)
+            .set(u.AMOUNT, amount)
+            .set(u.OCCURRED_AT, u.OCCURRED_AT.valueOrDbNow(occurredAt))
+            .execute()
     }
 
     fun findCustomerId(
         tenantId: UUID,
         lotId: UUID,
     ): String? =
-        jdbc
-            .sql("SELECT customer_id FROM ledger_lot WHERE id = :id AND tenant_id = :tenantId")
-            .param("id", lotId)
-            .param("tenantId", tenantId)
-            .query(String::class.java)
-            .optional()
-            .orElse(null)
+        dsl
+            .select(l.CUSTOMER_ID)
+            .from(l)
+            .where(l.ID.eq(lotId), l.TENANT_ID.eq(tenantId))
+            .fetchOne(l.CUSTOMER_ID)
 
     fun lockForRefund(
         tenantId: UUID,
         lotId: UUID,
-    ): RefundLotRow =
-        jdbc
-            .sql(
-                """
-                SELECT id, available, expired, paid_minor, recognized_minor, refunded_minor,
-                       (expires_at IS NOT NULL AND expires_at + interval '5 years' < now()) AS refund_window_closed
-                  FROM ledger_lot
-                 WHERE id = :id AND tenant_id = :tenantId
-                 FOR UPDATE
-                """.trimIndent(),
-            ).param("id", lotId)
-            .param("tenantId", tenantId)
-            .query { rs, _ ->
+    ): RefundLotRow {
+        val refundWindowClosed =
+            DSL
+                .field(l.EXPIRES_AT.isNotNull.and(l.EXPIRES_AT.plus(REFUND_WINDOW).lt(dbNow())))
+                .`as`("refund_window_closed")
+        return dsl
+            .select(l.ID, l.AVAILABLE, l.EXPIRED, l.PAID_MINOR, l.RECOGNIZED_MINOR, l.REFUNDED_MINOR, refundWindowClosed)
+            .from(l)
+            .where(l.ID.eq(lotId), l.TENANT_ID.eq(tenantId))
+            .forUpdate()
+            .fetchSingle {
                 RefundLotRow(
-                    id = rs.getObject("id", UUID::class.java),
-                    available = rs.getLong("available"),
-                    expired = rs.getLong("expired"),
-                    paidMinor = rs.getLong("paid_minor"),
-                    recognizedMinor = rs.getLong("recognized_minor"),
-                    refundedMinor = rs.getLong("refunded_minor"),
-                    refundWindowClosed = rs.getBoolean("refund_window_closed"),
+                    id = it.req(l.ID),
+                    available = it.req(l.AVAILABLE),
+                    expired = it.req(l.EXPIRED),
+                    paidMinor = it.req(l.PAID_MINOR),
+                    recognizedMinor = it.req(l.RECOGNIZED_MINOR),
+                    refundedMinor = it.req(l.REFUNDED_MINOR),
+                    refundWindowClosed = it.req(refundWindowClosed),
                 )
-            }.single()
+            }
+    }
 
     fun applyAvailableRefund(
         lotId: UUID,
         amount: Long,
         refundedMinor: Long,
-    ) {
-        jdbc
-            .sql(
-                """
-                UPDATE ledger_lot
-                   SET available = available - :amt,
-                       refunded = refunded + :amt,
-                       refunded_minor = refunded_minor + :refMinor
-                 WHERE id = :id
-                """.trimIndent(),
-            ).param("amt", amount)
-            .param("refMinor", refundedMinor)
-            .param("id", lotId)
-            .update()
-    }
+    ) = applyRefund(lotId, l.AVAILABLE, amount, refundedMinor)
 
     fun applyExpiredRefund(
         lotId: UUID,
         amount: Long,
         refundedMinor: Long,
-    ) {
-        jdbc
-            .sql(
-                """
-                UPDATE ledger_lot
-                   SET expired = expired - :amt,
-                       refunded = refunded + :amt,
-                       refunded_minor = refunded_minor + :refMinor
-                 WHERE id = :id
-                """.trimIndent(),
-            ).param("amt", amount)
-            .param("refMinor", refundedMinor)
-            .param("id", lotId)
-            .update()
-    }
+    ) = applyRefund(lotId, l.EXPIRED, amount, refundedMinor)
 
     fun findActiveOrHeldLots(
         tenantId: UUID,
         customerId: String,
     ): List<LedgerLot> =
-        jdbc
-            .sql(
-                """
-                SELECT id, tenant_id, customer_id, granted, available, held, consumed, expired, refunded,
-                       paid_minor, recognized_minor, refunded_minor, expires_at, source_type, source_ref
-                  FROM ledger_lot
-                 WHERE tenant_id = :tenantId AND customer_id = :customerId
-                   AND (available > 0 OR held > 0)
-                 ORDER BY expires_at NULLS LAST, id ASC
-                """.trimIndent(),
-            ).param("tenantId", tenantId)
-            .param("customerId", customerId)
-            .query { rs, _ ->
+        dsl
+            .selectFrom(l)
+            .where(
+                l.TENANT_ID.eq(tenantId),
+                l.CUSTOMER_ID.eq(customerId),
+                l.AVAILABLE.gt(0L).or(l.HELD.gt(0L)),
+            ).orderBy(l.EXPIRES_AT.asc().nullsLast(), l.ID.asc())
+            .fetch {
                 LedgerLot(
-                    id = rs.getObject("id", UUID::class.java),
-                    tenantId = rs.getObject("tenant_id", UUID::class.java),
-                    customerId = rs.getString("customer_id"),
-                    granted = LedgerAmount(rs.getLong("granted")),
-                    available = LedgerAmount(rs.getLong("available")),
-                    held = LedgerAmount(rs.getLong("held")),
-                    consumed = LedgerAmount(rs.getLong("consumed")),
-                    expired = LedgerAmount(rs.getLong("expired")),
-                    refunded = LedgerAmount(rs.getLong("refunded")),
-                    paidMinor = rs.getLong("paid_minor"),
-                    recognizedMinor = rs.getLong("recognized_minor"),
-                    refundedMinor = rs.getLong("refunded_minor"),
-                    expiresAt = rs.getTimestamp("expires_at")?.toInstant(),
-                    sourceType = LotSourceType.valueOf(rs.getString("source_type")),
-                    sourceRef = rs.getString("source_ref"),
+                    id = it.req(l.ID),
+                    tenantId = it.req(l.TENANT_ID),
+                    customerId = it.req(l.CUSTOMER_ID),
+                    granted = LedgerAmount(it.req(l.GRANTED)),
+                    available = LedgerAmount(it.req(l.AVAILABLE)),
+                    held = LedgerAmount(it.req(l.HELD)),
+                    consumed = LedgerAmount(it.req(l.CONSUMED)),
+                    expired = LedgerAmount(it.req(l.EXPIRED)),
+                    refunded = LedgerAmount(it.req(l.REFUNDED)),
+                    paidMinor = it.req(l.PAID_MINOR),
+                    recognizedMinor = it.req(l.RECOGNIZED_MINOR),
+                    refundedMinor = it.req(l.REFUNDED_MINOR),
+                    expiresAt = it.get(l.EXPIRES_AT)?.toInstant(),
+                    sourceType = LotSourceType.valueOf(it.req(l.SOURCE_TYPE)),
+                    sourceRef = it.get(l.SOURCE_REF),
                 )
-            }.list()
+            }
 
-    private fun nullableTimestampParam(instant: Instant?): SqlParameterValue =
-        SqlParameterValue(
-            Types.TIMESTAMP_WITH_TIMEZONE,
-            instant?.let { OffsetDateTime.ofInstant(it, ZoneOffset.UTC) },
-        )
+    /** Moves [amount] between two balance columns of one lot (`from -= amount, to += amount`). */
+    private fun move(
+        lotId: UUID,
+        amount: Long,
+        from: Field<Long?>,
+        to: Field<Long?>,
+    ) {
+        dsl
+            .update(l)
+            .set(from, from.minus(amount))
+            .set(to, to.plus(amount))
+            .where(l.ID.eq(lotId))
+            .execute()
+    }
+
+    private fun consume(
+        lotId: UUID,
+        from: Field<Long?>,
+        amount: Long,
+        newConsumed: Long,
+        newRecognized: Long,
+    ) {
+        dsl
+            .update(l)
+            .set(from, from.minus(amount))
+            .set(l.CONSUMED, newConsumed)
+            .set(l.RECOGNIZED_MINOR, newRecognized)
+            .where(l.ID.eq(lotId))
+            .execute()
+    }
+
+    private fun applyRefund(
+        lotId: UUID,
+        from: Field<Long?>,
+        amount: Long,
+        refundedMinor: Long,
+    ) {
+        dsl
+            .update(l)
+            .set(from, from.minus(amount))
+            .set(l.REFUNDED, l.REFUNDED.plus(amount))
+            .set(l.REFUNDED_MINOR, l.REFUNDED_MINOR.plus(refundedMinor))
+            .where(l.ID.eq(lotId))
+            .execute()
+    }
+
+    companion object {
+        /** A lot stays refundable for five years after it expires. */
+        private val REFUND_WINDOW = YearToMonth(5)
+    }
 }
