@@ -82,8 +82,9 @@ class LedgerProofWeek2Test {
 
         jdbc = JdbcClient.create(dataSource)
         txManager = DataSourceTransactionManager(dataSource)
-        ledger = LedgerEngine(jdbc, txManager)
-        maintenance = LedgerMaintenanceService(jdbc, ledger, txManager)
+        val dsl = transactionAwareDsl(dataSource)
+        ledger = LedgerEngine(dsl, txManager)
+        maintenance = LedgerMaintenanceService(dsl, ledger, txManager)
         invariants = InvariantChecker(jdbc)
     }
 

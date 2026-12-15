@@ -72,7 +72,7 @@ class LedgerProofOverrunTest {
             .load()
             .migrate()
         jdbc = JdbcClient.create(dataSource)
-        ledger = LedgerEngine(jdbc, DataSourceTransactionManager(dataSource))
+        ledger = LedgerEngine(transactionAwareDsl(dataSource), DataSourceTransactionManager(dataSource))
         invariants = InvariantChecker(jdbc)
     }
 
