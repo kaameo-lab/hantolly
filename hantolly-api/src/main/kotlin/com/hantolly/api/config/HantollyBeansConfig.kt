@@ -60,14 +60,14 @@ class HantollyBeansConfig {
 
     @Bean
     fun ledgerEngine(
-        jdbc: JdbcClient,
+        dsl: DSLContext,
         transactionManager: PlatformTransactionManager,
-    ): LedgerEngine = LedgerEngine(jdbc, transactionManager)
+    ): LedgerEngine = LedgerEngine(dsl, transactionManager)
 
     @Bean
     fun ledgerMaintenanceService(
-        jdbc: JdbcClient,
+        dsl: DSLContext,
         ledgerEngine: LedgerEngine,
         transactionManager: PlatformTransactionManager,
-    ): LedgerMaintenanceService = LedgerMaintenanceService(jdbc, ledgerEngine, transactionManager)
+    ): LedgerMaintenanceService = LedgerMaintenanceService(dsl, ledgerEngine, transactionManager)
 }
