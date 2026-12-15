@@ -4,12 +4,13 @@ import com.hantolly.api.error.ProblemDetails
 import com.hantolly.core.UuidV7
 import com.hantolly.metering.IdempotencyHasher
 import com.hantolly.model.ErrorCode
+import com.hantolly.schema.jooq.tables.references.TENANT_API_KEY
 import jakarta.servlet.FilterChain
 import jakarta.servlet.http.HttpServletRequest
 import jakarta.servlet.http.HttpServletResponse
+import org.jooq.DSLContext
 import org.springframework.http.HttpStatus
 import org.springframework.http.MediaType
-import org.springframework.jdbc.core.simple.JdbcClient
 import org.springframework.stereotype.Component
 import org.springframework.web.filter.OncePerRequestFilter
 import tools.jackson.databind.ObjectMapper
@@ -40,29 +41,23 @@ class ForbiddenScopeException(
 class MissingIdempotencyKeyException : RuntimeException("Header 'Idempotency-Key' is required for this endpoint")
 
 class TenantApiKeyRepository(
-    private val jdbc: JdbcClient,
+    private val dsl: DSLContext,
 ) {
     private val secureRandom = SecureRandom()
 
     fun findActiveByRawKey(rawKey: String): TenantPrincipal? {
-        val hash = IdempotencyHasher.sha256(rawKey)
-        return jdbc
-            .sql(
-                """
-                select tenant_id, scope, key_prefix
-                  from tenant_api_key
-                 where key_hash = :hash
-                   and revoked_at is null
-                """.trimIndent(),
-            ).param("hash", hash)
-            .query { rs, _ ->
+        val k = TENANT_API_KEY
+        return dsl
+            .select(k.TENANT_ID, k.SCOPE, k.KEY_PREFIX)
+            .from(k)
+            .where(k.KEY_HASH.eq(IdempotencyHasher.sha256(rawKey)), k.REVOKED_AT.isNull)
+            .fetchOne {
                 TenantPrincipal(
-                    tenantId = rs.getObject("tenant_id", UUID::class.java),
-                    scope = ApiKeyScope.valueOf(rs.getString("scope")),
-                    keyPrefix = rs.getString("key_prefix"),
+                    tenantId = requireNotNull(it.get(k.TENANT_ID)),
+                    scope = ApiKeyScope.valueOf(requireNotNull(it.get(k.SCOPE))),
+                    keyPrefix = requireNotNull(it.get(k.KEY_PREFIX)),
                 )
-            }.optional()
-            .orElse(null)
+            }
     }
 
     fun issueKey(
@@ -74,21 +69,16 @@ class TenantApiKeyRepository(
         secureRandom.nextBytes(randomBytes)
         val suffix = Base64.getUrlEncoder().withoutPadding().encodeToString(randomBytes)
         val rawKey = "ht_${environment}_$suffix"
-        val keyPrefix = rawKey.take(16)
-        val keyHash = IdempotencyHasher.sha256(rawKey)
 
-        jdbc
-            .sql(
-                """
-                insert into tenant_api_key (id, tenant_id, key_prefix, key_hash, scope)
-                values (:id, :tenantId, :keyPrefix, :keyHash, :scope)
-                """.trimIndent(),
-            ).param("id", UuidV7.generate())
-            .param("tenantId", tenantId)
-            .param("keyPrefix", keyPrefix)
-            .param("keyHash", keyHash)
-            .param("scope", scope.name)
-            .update()
+        val k = TENANT_API_KEY
+        dsl
+            .insertInto(k)
+            .set(k.ID, UuidV7.generate())
+            .set(k.TENANT_ID, tenantId)
+            .set(k.KEY_PREFIX, rawKey.take(16))
+            .set(k.KEY_HASH, IdempotencyHasher.sha256(rawKey))
+            .set(k.SCOPE, scope.name)
+            .execute()
 
         return rawKey
     }

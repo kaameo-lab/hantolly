@@ -12,13 +12,12 @@ import com.hantolly.metering.PricingRuleRepository
 import org.jooq.DSLContext
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
-import org.springframework.jdbc.core.simple.JdbcClient
 import org.springframework.transaction.PlatformTransactionManager
 
 @Configuration
 class HantollyBeansConfig {
     @Bean
-    fun tenantApiKeyRepository(jdbc: JdbcClient): TenantApiKeyRepository = TenantApiKeyRepository(jdbc)
+    fun tenantApiKeyRepository(dsl: DSLContext): TenantApiKeyRepository = TenantApiKeyRepository(dsl)
 
     @Bean
     fun idempotencyGuard(
