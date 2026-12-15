@@ -25,7 +25,6 @@ spotless = { id = "com.diffplug.spotless", version.ref = "spotless" }
 spring-jdbc = { module = "org.springframework:spring-jdbc" }
 spring-tx = { module = "org.springframework:spring-tx" }
 spring-boot-starter-webmvc = { module = "org.springframework.boot:spring-boot-starter-webmvc" }
-spring-boot-starter-jdbc = { module = "org.springframework.boot:spring-boot-starter-jdbc" }
 spring-boot-starter-flyway = { module = "org.springframework.boot:spring-boot-starter-flyway" }
 spring-boot-starter-jooq = { module = "org.springframework.boot:spring-boot-starter-jooq" }
 spring-boot-docker-compose = { module = "org.springframework.boot:spring-boot-docker-compose" }
