@@ -10,6 +10,7 @@ import com.hantolly.metering.InvalidPricingRuleException
 import com.hantolly.metering.ModelRateNotFoundException
 import com.hantolly.metering.PriceNotFoundException
 import com.hantolly.model.ErrorCode
+import com.hantolly.model.InvalidAmountException
 import jakarta.servlet.http.HttpServletRequest
 import org.slf4j.LoggerFactory
 import org.springframework.http.HttpHeaders
@@ -100,30 +101,23 @@ class ApiExceptionHandler : ResponseEntityExceptionHandler() {
     ): ProblemDetail =
         ProblemDetails.of(HttpStatus.PAYMENT_REQUIRED, ErrorCode.INSUFFICIENT_BALANCE, ex.message ?: "Insufficient balance", request)
 
+    @ExceptionHandler(InvalidAmountException::class)
+    fun handleInvalidAmount(
+        ex: InvalidAmountException,
+        request: HttpServletRequest,
+    ): ProblemDetail = ProblemDetails.of(HttpStatus.BAD_REQUEST, ErrorCode.INVALID_AMOUNT, ex.message ?: "Invalid amount", request)
+
     @ExceptionHandler(IllegalArgumentException::class)
     fun handleIllegalArgument(
         ex: IllegalArgumentException,
         request: HttpServletRequest,
-    ): ProblemDetail {
-        val msg = ex.message ?: "Validation failed"
-        val code =
-            if (msg.startsWith("Invalid credit") ||
-                msg.startsWith("Invalid USD") ||
-                msg.startsWith("Invalid per-token") ||
-                msg.startsWith("Invalid display exchange rate")
-            ) {
-                ErrorCode.INVALID_AMOUNT
-            } else {
-                ErrorCode.VALIDATION_ERROR
-            }
-        return ProblemDetails.of(HttpStatus.BAD_REQUEST, code, msg, request)
-    }
+    ): ProblemDetail = ProblemDetails.of(HttpStatus.BAD_REQUEST, ErrorCode.VALIDATION_ERROR, ex.message ?: "Validation failed", request)
 
     @ExceptionHandler(MethodArgumentTypeMismatchException::class)
     fun handleTypeMismatch(
         ex: MethodArgumentTypeMismatchException,
         request: HttpServletRequest,
-    ): ProblemDetail = ProblemDetails.of(HttpStatus.BAD_REQUEST, ErrorCode.VALIDATION_ERROR, ex.message ?: "Invalid parameter", request)
+    ): ProblemDetail = ProblemDetails.of(HttpStatus.BAD_REQUEST, ErrorCode.VALIDATION_ERROR, ex.message, request)
 
     @ExceptionHandler(Exception::class)
     fun handleUnexpected(

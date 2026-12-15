@@ -11,6 +11,7 @@ import com.hantolly.metering.UsdMicros
 import com.hantolly.model.CreditAmount
 import com.hantolly.model.DisplayExchangeRateResponse
 import com.hantolly.model.DisplayExchangeRateUpsertRequest
+import com.hantolly.model.InvalidAmountException
 import com.hantolly.model.LlmUsageItemRequest
 import com.hantolly.model.MarginRowResponse
 import com.hantolly.model.RatedNodeResponse
@@ -94,8 +95,10 @@ internal fun DisplayExchangeRate.toResponse(): DisplayExchangeRateResponse =
 private val DECIMAL_RATE = Regex("^\\d{1,14}(\\.\\d{1,6})?$")
 
 internal fun DisplayExchangeRateUpsertRequest.toDomain(): DisplayExchangeRate {
-    require(DECIMAL_RATE.matches(minorPerUsd)) {
-        "Invalid display exchange rate '$minorPerUsd'. Expected a positive decimal with up to 6 fractional digits."
-    }
-    return DisplayExchangeRate(effectiveFrom = effectiveFrom.toInstant(), minorPerUsd = BigDecimal(minorPerUsd))
+    val rate =
+        minorPerUsd.takeIf(DECIMAL_RATE::matches)?.let(::BigDecimal)?.takeIf { it > BigDecimal.ZERO }
+            ?: throw InvalidAmountException(
+                "Invalid display exchange rate '$minorPerUsd'. Expected a positive decimal with up to 6 fractional digits.",
+            )
+    return DisplayExchangeRate(effectiveFrom = effectiveFrom.toInstant(), minorPerUsd = rate)
 }
