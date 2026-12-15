@@ -31,8 +31,10 @@ value class TokenRate(
         private val VALID_PATTERN = Regex("^(0|[1-9][0-9]{0,5})(\\.[0-9]{1,12})?$")
 
         fun parsePerToken(raw: String): TokenRate {
-            require(VALID_PATTERN.matches(raw)) {
-                "Invalid per-token rate format: '$raw'. Expected non-negative decimal with up to $FRACTION_DIGITS fractional digits."
+            if (!VALID_PATTERN.matches(raw)) {
+                throw InvalidAmountException(
+                    "Invalid per-token rate format: '$raw'. Expected non-negative decimal with up to $FRACTION_DIGITS fractional digits.",
+                )
             }
             val dotIdx = raw.indexOf('.')
             if (dotIdx < 0) {

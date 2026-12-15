@@ -29,8 +29,10 @@ value class UsdMicroAmount(
         private val VALID_PATTERN = Regex("^(0|[1-9][0-9]{0,11})(\\.[0-9]{1,6})?$")
 
         fun parse(raw: String): UsdMicroAmount {
-            require(VALID_PATTERN.matches(raw)) {
-                "Invalid USD amount format: '$raw'. Expected non-negative decimal with up to $FRACTION_DIGITS fractional digits."
+            if (!VALID_PATTERN.matches(raw)) {
+                throw InvalidAmountException(
+                    "Invalid USD amount format: '$raw'. Expected non-negative decimal with up to $FRACTION_DIGITS fractional digits.",
+                )
             }
             val dotIdx = raw.indexOf('.')
             if (dotIdx < 0) {

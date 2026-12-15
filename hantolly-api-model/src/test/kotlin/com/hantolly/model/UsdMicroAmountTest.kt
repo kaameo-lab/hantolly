@@ -26,7 +26,7 @@ class UsdMicroAmountTest {
     @Test
     fun `rejects invalid USD micro amounts`() {
         listOf("-0.01", "1e-4", "01", ".5", "1.", "0.1234567", "", "abc").forEach { raw ->
-            assertFailsWith<IllegalArgumentException>("Expected failure for '$raw'") {
+            assertFailsWith<InvalidAmountException>("Expected failure for '$raw'") {
                 UsdMicroAmount.parse(raw)
             }
         }

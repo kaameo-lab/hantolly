@@ -32,7 +32,7 @@ class CreditAmountTest {
     @Test
     fun `rejects negative, scientific notation, leading zeros, and over-precision`() {
         listOf("-1", "1e3", "01", ".5", "1.", "1.2345678", "", "abc", "10.0000000").forEach { invalid ->
-            assertFailsWith<IllegalArgumentException>("Expected failure for '$invalid'") {
+            assertFailsWith<InvalidAmountException>("Expected failure for '$invalid'") {
                 CreditAmount.parse(invalid)
             }
         }

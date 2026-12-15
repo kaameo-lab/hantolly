@@ -26,7 +26,7 @@ class TokenRateTest {
     @Test
     fun `rejects invalid per-token rates`() {
         listOf("-0.0001", "1e-4", "01", ".1", "1.", "0.0000000000001", "", "abc").forEach { raw ->
-            assertFailsWith<IllegalArgumentException>("Expected failure for '$raw'") {
+            assertFailsWith<InvalidAmountException>("Expected failure for '$raw'") {
                 TokenRate.parsePerToken(raw)
             }
         }
