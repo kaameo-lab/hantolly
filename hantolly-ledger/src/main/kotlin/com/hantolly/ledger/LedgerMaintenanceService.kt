@@ -4,11 +4,9 @@ import com.hantolly.schema.jooq.tables.references.LEDGER_LOT
 import com.hantolly.schema.jooq.tables.references.RESERVATION
 import org.jooq.DSLContext
 import org.jooq.impl.DSL
-import org.jooq.types.DayToSecond
 import org.springframework.transaction.PlatformTransactionManager
 import org.springframework.transaction.TransactionDefinition
 import org.springframework.transaction.support.TransactionTemplate
-import java.time.Duration
 import java.time.Instant
 import java.util.UUID
 
@@ -154,8 +152,6 @@ class LedgerMaintenanceService(
                 )
             }
     }
-
-    private fun dbNowPlusDays(days: Long) = dbNow().plus(DayToSecond.valueOf(Duration.ofDays(days)))
 
     private enum class NotifyStage(
         val rank: Int,

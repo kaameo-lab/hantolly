@@ -11,7 +11,6 @@ import org.jooq.DSLContext
 import org.jooq.Field
 import org.jooq.impl.DSL
 import org.jooq.types.YearToMonth
-import java.math.BigDecimal
 import java.time.Instant
 import java.util.UUID
 
@@ -75,7 +74,7 @@ internal class LedgerLotRepository(
     private val dsl: DSLContext,
 ) {
     private val l = LEDGER_LOT
-    private val a = ARREARS_ITEM
+    private val arrears = ARREARS_ITEM
 
     fun insertLot(spec: LotInsertSpec): UUID {
         val lotId = UuidV7.generate()
@@ -239,17 +238,17 @@ internal class LedgerLotRepository(
         owedBefore: Long? = null,
     ) {
         dsl
-            .insertInto(a)
-            .set(a.TXN_ID, txnId)
-            .set(a.TENANT_ID, tenantId)
-            .set(a.CUSTOMER_ID, customerId)
-            .set(a.FEATURE, feature)
-            .set(a.AMOUNT, amount)
-            .set(a.SETTLED, 0L)
-            .set(a.OCCURRED_AT, a.OCCURRED_AT.valueOrDbNow(occurredAt))
-            .set(a.REASON, reason.name)
-            .set(a.SHORTFALL_LIMIT, shortfallLimit)
-            .set(a.OWED_BEFORE, owedBefore)
+            .insertInto(arrears)
+            .set(arrears.TXN_ID, txnId)
+            .set(arrears.TENANT_ID, tenantId)
+            .set(arrears.CUSTOMER_ID, customerId)
+            .set(arrears.FEATURE, feature)
+            .set(arrears.AMOUNT, amount)
+            .set(arrears.SETTLED, 0L)
+            .set(arrears.OCCURRED_AT, arrears.OCCURRED_AT.valueOrDbNow(occurredAt))
+            .set(arrears.REASON, reason.name)
+            .set(arrears.SHORTFALL_LIMIT, shortfallLimit)
+            .set(arrears.OWED_BEFORE, owedBefore)
             .execute()
     }
 
@@ -258,19 +257,19 @@ internal class LedgerLotRepository(
         customerId: String,
     ): List<ArrearsRow> =
         dsl
-            .select(a.ID, a.TXN_ID, a.FEATURE, a.AMOUNT, a.SETTLED, a.OCCURRED_AT)
-            .from(a)
-            .where(a.TENANT_ID.eq(tenantId), a.CUSTOMER_ID.eq(customerId), a.SETTLED.lt(a.AMOUNT))
-            .orderBy(a.TXN_ID.asc(), a.ID.asc())
+            .select(arrears.ID, arrears.TXN_ID, arrears.FEATURE, arrears.AMOUNT, arrears.SETTLED, arrears.OCCURRED_AT)
+            .from(arrears)
+            .where(arrears.TENANT_ID.eq(tenantId), arrears.CUSTOMER_ID.eq(customerId), arrears.SETTLED.lt(arrears.AMOUNT))
+            .orderBy(arrears.TXN_ID.asc(), arrears.ID.asc())
             .forUpdate()
             .fetch {
                 ArrearsRow(
-                    id = it.req(a.ID),
-                    txnId = it.req(a.TXN_ID),
-                    feature = it.req(a.FEATURE),
-                    amount = it.req(a.AMOUNT),
-                    settled = it.req(a.SETTLED),
-                    occurredAt = it.req(a.OCCURRED_AT).toInstant(),
+                    id = it.req(arrears.ID),
+                    txnId = it.req(arrears.TXN_ID),
+                    feature = it.req(arrears.FEATURE),
+                    amount = it.req(arrears.AMOUNT),
+                    settled = it.req(arrears.SETTLED),
+                    occurredAt = it.req(arrears.OCCURRED_AT).toInstant(),
                 )
             }
 
@@ -279,9 +278,9 @@ internal class LedgerLotRepository(
         paid: Long,
     ) {
         dsl
-            .update(a)
-            .set(a.SETTLED, a.SETTLED.plus(paid))
-            .where(a.ID.eq(itemId))
+            .update(arrears)
+            .set(arrears.SETTLED, arrears.SETTLED.plus(paid))
+            .where(arrears.ID.eq(itemId))
             .execute()
     }
 
@@ -289,7 +288,7 @@ internal class LedgerLotRepository(
     fun sumOutstandingNonOutageArrears(
         tenantId: UUID,
         customerId: String,
-    ): Long = sumOpenArrears(tenantId, customerId, a.REASON.ne(ArrearsReason.OUTAGE.name))
+    ): Long = sumOpenArrears(tenantId, customerId, arrears.REASON.ne(ArrearsReason.OUTAGE.name))
 
     /** Open (unsettled) Arrears items, which a manual settlement can pay. */
     fun sumOpenArrears(
@@ -300,15 +299,16 @@ internal class LedgerLotRepository(
     private fun sumOpenArrears(
         tenantId: UUID,
         customerId: String,
-        extra: Condition,
+        reasonFilter: Condition,
     ): Long =
-        dsl
-            .select(DSL.coalesce(DSL.sum(a.AMOUNT.minus(a.SETTLED)), BigDecimal.ZERO))
-            .from(a)
-            .where(a.TENANT_ID.eq(tenantId), a.CUSTOMER_ID.eq(customerId), a.SETTLED.lt(a.AMOUNT), extra)
-            .fetchSingle()
-            .value1()
-            .longValueExact()
+        dsl.sumOrZero(
+            arrears.AMOUNT.minus(arrears.SETTLED),
+            arrears,
+            arrears.TENANT_ID.eq(tenantId),
+            arrears.CUSTOMER_ID.eq(customerId),
+            arrears.SETTLED.lt(arrears.AMOUNT),
+            reasonFilter,
+        )
 
     fun postpaidLotExists(
         tenantId: UUID,

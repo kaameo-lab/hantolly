@@ -6,9 +6,6 @@ import org.jooq.Condition
 import org.jooq.DSLContext
 import org.jooq.Record
 import org.jooq.impl.DSL
-import org.jooq.types.DayToSecond
-import java.math.BigDecimal
-import java.time.Duration
 import java.time.Instant
 import java.util.UUID
 
@@ -57,12 +54,7 @@ internal class ReservationRepository(
     private val r = RESERVATION
 
     fun computeExpiry(ttlSeconds: Long): Instant =
-        requireNotNull(
-            dsl
-                .select(dbNow().plus(DayToSecond.valueOf(Duration.ofSeconds(ttlSeconds))))
-                .fetchSingle()
-                .value1(),
-        ).toInstant()
+        requireNotNull(dsl.select(dbNowPlusSeconds(ttlSeconds)).fetchSingle().value1()).toInstant()
 
     fun insert(spec: ReservationInsertSpec) {
         dsl
@@ -90,17 +82,14 @@ internal class ReservationRepository(
         customerId: String,
         excludeReservationId: UUID? = null,
     ): Long =
-        dsl
-            .select(DSL.coalesce(DSL.sum(r.ARREARS_HELD), BigDecimal.ZERO))
-            .from(r)
-            .where(
-                r.TENANT_ID.eq(tenantId),
-                r.CUSTOMER_ID.eq(customerId),
-                r.STATUS.eq(ReservationStatus.HELD.name),
-                excludeReservationId?.let { r.ID.ne(it) } ?: DSL.noCondition(),
-            ).fetchSingle()
-            .value1()
-            .longValueExact()
+        dsl.sumOrZero(
+            r.ARREARS_HELD,
+            r,
+            r.TENANT_ID.eq(tenantId),
+            r.CUSTOMER_ID.eq(customerId),
+            r.STATUS.eq(ReservationStatus.HELD.name),
+            excludeReservationId?.let { r.ID.ne(it) } ?: DSL.noCondition(),
+        )
 
     fun findCustomerId(
         tenantId: UUID,
